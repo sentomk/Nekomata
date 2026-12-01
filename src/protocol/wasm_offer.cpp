@@ -266,11 +266,11 @@ wasm_offer parse_wasm_offer(std::string_view text, std::string_view source,
   return offer;
 }
 
-std::string serialize_wasm_offer(const wasm_offer& offer) {
+std::string serialize_wasm_offer(const wasm_offer& offer, std::string_view format) {
   validate_wasm_offer(offer);
 
   std::ostringstream output;
-  output << compose_magic_line(wasm_offer_format_name, wasm_offer_format_version) << '\n';
+  output << compose_magic_line(format, wasm_offer_format_version) << '\n';
   output << "group_id " << std::quoted(offer.group_id) << '\n';
   output << "sequence " << offer.sequence << '\n';
   output << "generation_id " << std::quoted(offer.generation_id) << '\n';

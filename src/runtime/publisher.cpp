@@ -36,16 +36,17 @@ std::uint64_t next_sequence(const std::filesystem::path& offers) {
   return next;
 }
 
-// Sequence-named artifacts `<sequence>-<generation>.wasm` make sequence
+// Sequence-named artifacts make sequence
 // allocation stateless, mirroring the managed ready markers.
-std::uint64_t next_wasm_sequence(const std::filesystem::path& modules) {
+std::uint64_t next_module_sequence(const std::filesystem::path& modules,
+                                   std::string_view extension) {
   std::uint64_t next = 1;
   std::error_code ec;
   if (std::filesystem::is_directory(modules, ec) && !ec) {
     for (const auto& entry : std::filesystem::directory_iterator(modules)) {
       const auto name = entry.path().filename().string();
       const auto dash = name.find('-');
-      if (dash == std::string::npos || !name.ends_with(".wasm")) {
+      if (dash == std::string::npos || !name.ends_with(extension)) {
         continue;
       }
       const auto digits = name.substr(0, dash);
@@ -154,10 +155,12 @@ publish_result publish_generation(const publish_request& request) {
   return {offer.sequence, offer.generation_id};
 }
 
-publish_result publish_wasm_offer(const wasm_publish_request& request) {
+publish_result publish_module_offer(const module_publish_request& request) {
+  const char* platform = request.platform == module_platform::android ? "android" : "wasm";
   if (request.offer_root.empty() || request.publication_key.empty() || request.group_id.empty() ||
       request.abi_id.empty() || request.module_file.empty() || request.entries.empty()) {
-    throw std::runtime_error("wasm publish request needs an offer root, publication key, group "
+    throw std::runtime_error(std::string{platform} +
+                             " publish request needs an offer root, publication key, group "
                              "and ABI identities, a module, and at least one entry");
   }
 
@@ -167,12 +170,15 @@ publish_result publish_wasm_offer(const wasm_publish_request& request) {
   // allocation and the manifest replacement when processes race anyway.
   const file_lock lock(request.offer_root / ".publish.lock");
 
-  const auto sequence = next_wasm_sequence(modules);
+  const bool android = request.platform == module_platform::android;
+  const std::string_view format = android ? "nekomata-android" : wasm_offer_format_name;
+  const char* extension = android ? ".so" : ".wasm";
+  const auto sequence = next_module_sequence(modules, extension);
 
   const auto module_bytes = read_file_if_present(request.module_file);
   if (!module_bytes) {
-    throw std::runtime_error("cannot read wasm module '" + request.module_file.generic_string() +
-                             "'");
+    throw std::runtime_error(std::string{"cannot read "} + platform + " module '" +
+                             request.module_file.generic_string() + "'");
   }
   const auto module_digest = sha256_hex(*module_bytes);
 
@@ -188,24 +194,25 @@ publish_result publish_wasm_offer(const wasm_publish_request& request) {
   offer.abi_id = request.abi_id;
   offer.entries = request.entries;
   offer.generation_id = "g-" + sha256_hex(identity_input).substr(0, 16);
-  offer.artifact_path = "modules/" + std::to_string(sequence) + "-" + offer.generation_id + ".wasm";
+  offer.artifact_path =
+      "modules/" + std::to_string(sequence) + "-" + offer.generation_id + extension;
   offer.sha256 = module_digest;
-  validate_wasm_offer(offer, "wasm publish request");
+  validate_wasm_offer(offer, std::string{platform} + " publish request");
 
   const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
-  const auto staged_module = modules / (".staging-" + std::to_string(nonce) + ".wasm");
-  write_required_file(staged_module, *module_bytes, "cannot write wasm artifact");
+  const auto staged_module = modules / (".staging-" + std::to_string(nonce) + extension);
+  write_required_file(staged_module, *module_bytes, "cannot write module artifact");
   std::error_code rename_ec;
   std::filesystem::rename(staged_module, request.offer_root / offer.artifact_path, rename_ec);
   if (rename_ec) {
     std::filesystem::remove(staged_module, rename_ec);
-    throw std::runtime_error("cannot release wasm artifact '" + offer.artifact_path + "'");
+    throw std::runtime_error("cannot release module artifact '" + offer.artifact_path + "'");
   }
 
   // The manifest replacement is the publication point: staged beside its
   // destination and renamed, so a page never observes a torn offer.
-  write_required_file(request.offer_root / "latest.staging", serialize_wasm_offer(offer),
-                      "cannot write wasm offer");
+  write_required_file(request.offer_root / "latest.staging", serialize_wasm_offer(offer, format),
+                      "cannot write module offer");
   std::filesystem::rename(request.offer_root / "latest.staging", request.offer_root / "latest");
   return {offer.sequence, offer.generation_id};
 }

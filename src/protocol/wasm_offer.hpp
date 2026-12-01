@@ -64,7 +64,8 @@ void validate_wasm_offer(const wasm_offer& offer, std::string_view source = "<me
 [[nodiscard]] wasm_offer parse_wasm_offer(std::string_view text,
                                           std::string_view source = "<memory>",
                                           std::string_view format = wasm_offer_format_name);
-[[nodiscard]] std::string serialize_wasm_offer(const wasm_offer& offer);
+[[nodiscard]] std::string serialize_wasm_offer(const wasm_offer& offer,
+                                               std::string_view format = wasm_offer_format_name);
 
 /// Delivery ordering decision for an incoming offer against the last offer a
 /// consumer has seen, or none. A strictly greater sequence supersedes; an
