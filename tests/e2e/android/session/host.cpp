@@ -9,6 +9,8 @@
 #include <stdexcept>
 #include <thread>
 
+static_assert(__cplusplus == 201703L, "the installed Android package must support a C++17 host");
+
 extern neko::android::plt_slot<decltype(advance)> advance_slot;
 
 namespace {

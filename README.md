@@ -60,6 +60,10 @@ it locally to edit the C++ yourself and watch each save reload.
 
 ## Try it on Android arm64
 
+Android arm64 applications can consume `nekomata::neko` and declare reload
+groups with C++17. Build the Nekomata runtime with a C++20 toolchain. The
+package and application must use compatible Android C++ runtime libraries.
+
 The Android backend reloads declared groups of native functions. The Android
 linker loads an immutable shared library per generation. Code inside the group
 can be optimized and inlined. Calls from the host go through a typed

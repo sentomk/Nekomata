@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 project(android_reload_consumer LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_compile_options(-Wall -Wextra -Werror)
 find_package(nekomata CONFIG REQUIRED)
 include("${nekomata_DIR}/nekomata.cmake")

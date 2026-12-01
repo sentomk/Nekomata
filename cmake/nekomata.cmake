@@ -256,7 +256,8 @@ function(nekomata_add_reload_group name)
 ${cpp_plt_include}
 namespace {
 constexpr std::string_view entries[] = { ${cpp_entries} };
-constinit neko::wasm::detail::group_record record{${cpp_group}, ${cpp_url}, ${cpp_abi}, entries};
+constexpr neko::wasm::detail::group_record initial_record{${cpp_group}, ${cpp_url}, ${cpp_abi}, entries};
+neko::wasm::detail::group_record record = initial_record;
 // Register before ordinary application global constructors can create a session.
 __attribute__((constructor(101))) void install_registration() {
   neko::wasm::detail::register_group(record);
