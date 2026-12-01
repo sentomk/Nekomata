@@ -26,6 +26,7 @@ struct offer_poller::state {
   event_callback on_event;
   std::string expected_group;
   module_contract expected_contract;
+  std::string format;
   bool fetching = false;
   std::optional<::neko::detail::wasm_offer> last;
   std::unique_ptr<candidate> pending;
@@ -38,7 +39,7 @@ struct offer_poller::state {
     }
     ::neko::detail::wasm_offer offer;
     try {
-      offer = ::neko::detail::parse_wasm_offer(fetched.text, manifest_url);
+      offer = ::neko::detail::parse_wasm_offer(fetched.text, manifest_url, format);
     } catch (const ::neko::detail::wasm_offer_error& error) {
       deliver_event(on_event, offer_event_kind::manifest_invalid, error.what());
       return;
@@ -105,8 +106,10 @@ std::string resolve_artifact_url(std::string_view manifest_url, std::string_view
 
 offer_poller::offer_poller(module_loader& loader, manifest_fetcher& fetcher,
                            std::string manifest_url, event_callback on_event,
-                           std::string expected_group, module_contract expected_contract)
+                           std::string expected_group, module_contract expected_contract,
+                           std::string_view format)
     : state_(std::make_shared<state>()) {
+  state_->format = format;
   state_->loader = &loader;
   state_->fetcher = &fetcher;
   state_->manifest_url = std::move(manifest_url);

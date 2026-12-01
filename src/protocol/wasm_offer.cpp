@@ -142,7 +142,8 @@ void validate_wasm_offer(const wasm_offer& offer, std::string_view source) {
   }
 }
 
-wasm_offer parse_wasm_offer(std::string_view text, std::string_view source) {
+wasm_offer parse_wasm_offer(std::string_view text, std::string_view source,
+                            std::string_view format) {
   std::istringstream input{std::string(text)};
   std::string line;
   std::size_t line_number = 0;
@@ -153,14 +154,13 @@ wasm_offer parse_wasm_offer(std::string_view text, std::string_view source) {
   if (!line.empty() && line.back() == '\r') {
     line.pop_back();
   }
-  const auto magic_issue =
-      inspect_magic_line(line, wasm_offer_format_name, wasm_offer_format_version);
+  const auto magic_issue = inspect_magic_line(line, format, wasm_offer_format_version);
   if (magic_issue != magic_line_issue::none) {
     const auto code = magic_issue == magic_line_issue::wrong_version
                           ? wasm_offer_error_code::unsupported_version
                           : wasm_offer_error_code::invalid_format;
     reject(code, source, line_number,
-           "expected " + compose_magic_line(wasm_offer_format_name, wasm_offer_format_version));
+           "expected " + compose_magic_line(format, wasm_offer_format_version));
   }
 
   wasm_offer offer;

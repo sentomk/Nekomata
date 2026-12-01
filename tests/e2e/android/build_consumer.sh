@@ -22,3 +22,6 @@ cmake --install "$build/library" --prefix "$build/package"
 cmake -S "$root/tests/tooling/install/consumer" -B "$build/consumer" "${android_args[@]}" \
   "-Dnekomata_DIR=$build/package/lib/cmake/nekomata"
 cmake --build "$build/consumer"
+cmake -S "$root/tests/e2e/android/session" -B "$build/session" "${android_args[@]}" \
+  "-Dnekomata_DIR=$build/package/lib/cmake/nekomata"
+cmake --build "$build/session"
