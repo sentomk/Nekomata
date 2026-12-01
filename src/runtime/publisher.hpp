@@ -31,7 +31,7 @@ struct publish_result {
   std::string generation_id;
 };
 
-enum class module_platform { wasm, android };
+enum class module_platform : std::uint8_t { wasm, android };
 
 /// One side module published with its polled manifest.
 struct module_publish_request {
