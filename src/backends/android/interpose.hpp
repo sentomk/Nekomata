@@ -2,11 +2,14 @@
 
 #include <backends/wasm/candidate.hpp>
 
+#include <elf.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <span>
 #include <string>
+#include <unordered_map>
 
 namespace neko::android {
 
@@ -25,11 +28,16 @@ public:
   [[nodiscard]] const std::string& identity() const noexcept { return identity_; }
   // The host's own definition of `name`, or null.
   [[nodiscard]] void* find(const char* name) const noexcept;
+  // The size of the exported function that starts at `entry`, or 0.
+  [[nodiscard]] std::size_t function_size(const void* entry) const noexcept;
 
 private:
+  void index_function_sizes(const Elf64_Dyn* dynamic);
+
   void* handle_ = nullptr;
   std::uintptr_t base_ = 0;
   std::string identity_;
+  std::unordered_map<std::uintptr_t, std::size_t> function_sizes_;
 };
 
 // Prepares one loaded generation for redirect activation: binds the data it

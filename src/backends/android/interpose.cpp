@@ -1,5 +1,7 @@
 #include "interpose.hpp"
 
+#include "entry_patch.hpp"
+
 #include <protocol/host_identity.hpp>
 
 #include <dlfcn.h>
@@ -8,6 +10,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <stdexcept>
@@ -17,10 +20,7 @@
 namespace neko::android {
 namespace {
 
-constexpr std::uint32_t nop = 0xd503201f;
-constexpr std::uint32_t ldr_x16_literal = 0x58000050; // ldr x16, #8
-constexpr std::uint32_t br_x16 = 0xd61f0200;          // br x16
-constexpr std::size_t entry_bytes = 16;
+constexpr std::size_t entry_bytes = entry_patch_words * sizeof(std::uint32_t);
 
 std::uintptr_t page_of(std::uintptr_t address) {
   return address & ~(static_cast<std::uintptr_t>(getpagesize()) - 1);
@@ -161,6 +161,34 @@ struct dynamic_view {
   }
 };
 
+// The number of entries in a loaded image's dynamic symbol table, read
+// from its hash table.
+std::size_t dynamic_symbol_count(const Elf64_Word* gnu_hash, const Elf64_Word* sysv_hash) {
+  if (sysv_hash != nullptr) {
+    return sysv_hash[1];
+  }
+  if (gnu_hash == nullptr) {
+    return 0;
+  }
+  const std::uint32_t bucket_count = gnu_hash[0];
+  const std::uint32_t first = gnu_hash[1];
+  const std::uint32_t bloom_words = gnu_hash[2];
+  const auto* buckets = reinterpret_cast<const std::uint32_t*>(
+      reinterpret_cast<const std::uint64_t*>(gnu_hash + 4) + bloom_words);
+  const std::uint32_t* chains = buckets + bucket_count;
+  std::uint32_t last = 0;
+  for (std::uint32_t i = 0; i < bucket_count; ++i) {
+    last = std::max(last, buckets[i]);
+  }
+  if (last < first) {
+    return first;
+  }
+  while ((chains[last - first] & 1U) == 0) {
+    ++last;
+  }
+  return last + 1;
+}
+
 bool set_protection(std::uintptr_t address, int protection) {
   return mprotect(reinterpret_cast<void*>(page_of(address)), getpagesize(), protection) == 0;
 }
@@ -229,7 +257,8 @@ interpose_host::interpose_host(const std::string& soname) {
     void* handle;
     std::uintptr_t base = 0;
     std::span<const std::uint8_t> build_id;
-  } found{handle_, 0, {}};
+    const Elf64_Dyn* dynamic;
+  } found{handle_, 0, {}, nullptr};
   dl_iterate_phdr(
       [](dl_phdr_info* info, std::size_t, void* data) {
         auto& wanted = *static_cast<query*>(data);
@@ -244,7 +273,10 @@ interpose_host::interpose_host(const std::string& soname) {
         wanted.base = info->dlpi_addr;
         for (std::size_t i = 0; i < info->dlpi_phnum; ++i) {
           const auto& program = info->dlpi_phdr[i];
-          if (program.p_type != PT_NOTE) {
+          if (program.p_type == PT_DYNAMIC) {
+            wanted.dynamic = reinterpret_cast<const Elf64_Dyn*>(info->dlpi_addr + program.p_vaddr);
+          }
+          if (program.p_type != PT_NOTE || !wanted.build_id.empty()) {
             continue;
           }
           const std::span notes{
@@ -252,9 +284,6 @@ interpose_host::interpose_host(const std::string& soname) {
               static_cast<std::size_t>(program.p_memsz)};
           wanted.build_id =
               ::neko::detail::find_gnu_build_id(notes, static_cast<std::size_t>(program.p_align));
-          if (!wanted.build_id.empty()) {
-            break;
-          }
         }
         return 1;
       },
@@ -270,6 +299,51 @@ interpose_host::interpose_host(const std::string& soname) {
   }
   base_ = found.base;
   identity_ = ::neko::detail::format_host_identity(found.build_id);
+  index_function_sizes(found.dynamic);
+}
+
+// Bionic leaves dynamic-section addresses unrelocated; glibc relocates them.
+void interpose_host::index_function_sizes(const Elf64_Dyn* dynamic) {
+  if (dynamic == nullptr) {
+    return;
+  }
+  const auto at = [this](Elf64_Addr value) {
+    return value < base_ ? base_ + value : static_cast<std::uintptr_t>(value);
+  };
+  const Elf64_Sym* symbols = nullptr;
+  const Elf64_Word* gnu_hash = nullptr;
+  const Elf64_Word* sysv_hash = nullptr;
+  for (const auto* entry = dynamic; entry->d_tag != DT_NULL; ++entry) {
+    switch (entry->d_tag) {
+    case DT_SYMTAB:
+      symbols = reinterpret_cast<const Elf64_Sym*>(at(entry->d_un.d_ptr));
+      break;
+    case DT_GNU_HASH:
+      gnu_hash = reinterpret_cast<const Elf64_Word*>(at(entry->d_un.d_ptr));
+      break;
+    case DT_HASH:
+      sysv_hash = reinterpret_cast<const Elf64_Word*>(at(entry->d_un.d_ptr));
+      break;
+    default:
+      break;
+    }
+  }
+  if (symbols == nullptr) {
+    return;
+  }
+  const std::size_t count = dynamic_symbol_count(gnu_hash, sysv_hash);
+  for (std::size_t i = 0; i < count; ++i) {
+    const auto& symbol = symbols[i];
+    if (ELF64_ST_TYPE(symbol.st_info) == STT_FUNC && symbol.st_shndx != SHN_UNDEF &&
+        symbol.st_size != 0) {
+      function_sizes_.emplace(base_ + symbol.st_value, symbol.st_size);
+    }
+  }
+}
+
+std::size_t interpose_host::function_size(const void* entry) const noexcept {
+  const auto found = function_sizes_.find(reinterpret_cast<std::uintptr_t>(entry));
+  return found == function_sizes_.end() ? 0 : found->second;
 }
 
 interpose_host::~interpose_host() {
@@ -325,16 +399,31 @@ std::unique_ptr<wasm::entry_redirector> prepare_interpose(const interpose_host& 
       continue;
     }
     const auto* words = static_cast<const std::uint32_t*>(entry);
-    const bool reserved = words[0] == nop && words[1] == nop && words[2] == nop && words[3] == nop;
-    const bool redirected = words[0] == ldr_x16_literal && words[1] == br_x16;
-    if (!reserved && !redirected) {
-      error = std::string{"host entry '"} + name +
-              "' has no patchable prologue; build the host with -fpatchable-function-entry=4";
+    const std::span body{words, host.function_size(entry) / sizeof(std::uint32_t)};
+    const char* refusal = nullptr;
+    switch (classify_entry({words, entry_patch_words}, body)) {
+    case entry_verdict::reserved:
+    case entry_verdict::redirected:
+    case entry_verdict::overwritable:
+      break;
+    case entry_verdict::too_short:
+      refusal = "is shorter than the 16-byte redirect";
+      break;
+    case entry_verdict::calls_in_entry:
+      refusal = "calls out within its first 12 bytes";
+      break;
+    case entry_verdict::branch_into_entry:
+      refusal = "branches back into its first 16 bytes";
+      break;
+    }
+    if (refusal != nullptr) {
+      error = std::string{"host entry '"} + name + "' " + refusal +
+              "; build the host with -fpatchable-function-entry=4";
       return nullptr;
     }
     const std::uintptr_t target = base + symbol.st_value;
     patches.push_back({reinterpret_cast<std::uintptr_t>(entry),
-                       {ldr_x16_literal, br_x16, static_cast<std::uint32_t>(target),
+                       {aarch64_ldr_x16_literal, aarch64_br_x16, static_cast<std::uint32_t>(target),
                         static_cast<std::uint32_t>(target >> 32)},
                        {}});
   }

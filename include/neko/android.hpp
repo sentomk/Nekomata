@@ -19,8 +19,11 @@ struct interpose_group {
 /// Interpose reload redirects the host library's own functions: any strong
 /// function a generation defines that the host also defines is replaced, and
 /// the data both define is bound to the host's object. The host must be
-/// loaded, exported with default visibility (inline functions included),
-/// linked with a GNU build ID and built with `-fpatchable-function-entry=4`.
+/// loaded, exported with default visibility (inline functions included) and
+/// linked with a GNU build ID. `-fpatchable-function-entry=4` reserves each
+/// entry's 16-byte jump; without it, an entry is overwritten only when it is
+/// at least 16 bytes long, makes no call in its first three instructions and
+/// is never branched back into, and any other entry rejects the generation.
 struct interpose_options {
   /// App-owned directory that holds every group's manifest.
   std::filesystem::path root;

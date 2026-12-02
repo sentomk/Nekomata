@@ -142,9 +142,12 @@ session.watch();
 ```
 
 The host must export its symbols with default visibility (inline functions
-included), keep a GNU build ID and be built with
-`-fpatchable-function-entry=4`; generations must keep default visibility and
-must not be linked with `-Bsymbolic`. A generation is applied only to the host
+included) and keep a GNU build ID; generations must keep default visibility
+and must not be linked with `-Bsymbolic`. Each redirected host entry takes a
+16-byte jump: build the host with `-fpatchable-function-entry=4` to reserve
+it. A toolchain without that flag still works for functions at least 16 bytes
+long whose first three instructions make no call and that never branch back
+into those 16 bytes; any other entry rejects the generation. A generation is applied only to the host
 build whose ID its offer names. State that is local to a reloaded translation
 unit, such as a file-scope variable or a static inside a non-inline function,
 starts fresh in each generation. The
