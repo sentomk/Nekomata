@@ -55,16 +55,22 @@ done
 cmake --build "$build/session" --target counter_reload
 cmp "$stream/latest" "$build/session/offer5"
 
-# Interpose generations redirect the host's own entries: the host is built
-# once, each generation recompiles one translation unit against it.
+# Interpose generations redirect the host's own entries. The host is built
+# once; each later generation only builds hot_reload, which must leave the
+# host and its build ID untouched.
 stream="$build/interpose/hot"
-for generation in 1 2; do
+for generation in 0 1 2; do
   cmake -S "$root/tests/e2e/android/interpose" -B "$build/interpose" "${android_args[@]}" \
-    "-Dnekomata_DIR=$build/package/lib/cmake/nekomata" "-DGENERATION=$generation"
-  cmake --build "$build/interpose"
-  "$build/host-tools/tools/neko_publisher/neko_publisher" android-interpose \
-    --root "$stream" --key hot --group hot --host "$build/interpose/libinterpose_host.so" \
-    --module "$build/interpose/libinterpose_generation.so"
+    "-Dnekomata_DIR=$build/package/lib/cmake/nekomata" \
+    "-DNEKOMATA_PUBLISHER_EXECUTABLE=$build/host-tools/tools/neko_publisher/neko_publisher" \
+    "-DGENERATION=$generation" "-DOFFER_ROOT=$stream"
+  if [[ $generation == 0 ]]; then
+    cmake --build "$build/interpose" --target android_interpose
+    host_digest=$(cmake -E sha256sum "$build/interpose/libinterpose_host.so")
+    continue
+  fi
+  cmake --build "$build/interpose" --target hot_reload
+  [[ $(cmake -E sha256sum "$build/interpose/libinterpose_host.so") == "$host_digest" ]]
   grep -Fqx 'nekomata-android-interpose/1' "$stream/latest"
   ! grep -q '^entry ' "$stream/latest"
   cp "$stream/latest" "$build/interpose/offer$generation"

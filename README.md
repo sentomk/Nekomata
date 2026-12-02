@@ -119,6 +119,15 @@ Slots need every reloadable entry declared up front. An interpose group
 instead replaces the host library's own functions: recompile any of the host's
 translation units, link the result against the unchanged host, and publish it
 with `neko_publisher android-interpose --host <library> --module <generation>`.
+The CMake adapter does all three:
+
+```cmake
+nekomata_add_reload_group(logic SOURCES logic.cpp MODE INTERPOSE HOST_TARGET host)
+target_link_libraries(host PRIVATE logic)
+```
+
+After an edit, building `logic_reload` recompiles the group's sources and
+publishes a generation without relinking `host`.
 Every strong function the generation defines that the host also defines is
 redirected at the host's entry, so direct, member and virtual calls from
 unchanged code reach it. Data both define, such as inline singletons, guards

@@ -22,9 +22,19 @@
 #   <name>_reload  rebuilds changed inputs through the native graph and
 #                  publishes one complete immutable generation.
 #
+# nekomata_add_reload_group(<name> MODE INTERPOSE HOST_TARGET <library>
+#                           SOURCES <source>... | UNITS <unit>...)
+#
+#   Android only. Link <name> into <library>; <name>_reload recompiles the
+#   members, links them into a module against the existing <library> file and
+#   publishes a `nekomata-android-interpose` offer naming its build ID. The
+#   application observes it with neko::android::create_interpose_backend.
+#
 # The same native compile edges feed the baseline link and publication: the
 # rule depends on `$<TARGET_OBJECTS:...>` for every member unit, so there is
-# no second copy of compile commands to drift.
+# no second copy of compile commands to drift. Interpose groups add one
+# generation copy per unit that takes the unit's settings through generator
+# expressions, so reloading never relinks the host.
 
 function(nekomata_add_reload_unit name)
   cmake_parse_arguments(ARG "" "" "SOURCES" ${ARGN})
@@ -64,9 +74,103 @@ function(_nekomata_cpp_string output value)
   set(${output} "\"${value}\"" PARENT_SCOPE)
 endfunction()
 
+# Interpose groups (Android only) redirect the host library's own entries.
+# Runs in the scope of nekomata_add_reload_group and reads its variables.
+#
+# Each member unit compiles twice from the same sources and settings: the
+# baseline objects, which reach the host through the <name> target, and a
+# generation copy, which the reload target links into a module against the
+# host's existing file. Building <name>_reload therefore never relinks the
+# host, whose build ID must keep matching the installed one.
+macro(_nekomata_add_interpose_group)
+  if(NOT ARG_MODE STREQUAL "INTERPOSE")
+    message(FATAL_ERROR "nekomata_add_reload_group(${name}): MODE must be INTERPOSE")
+  endif()
+  if(NOT module_platform STREQUAL "android")
+    message(FATAL_ERROR "nekomata_add_reload_group(${name}): MODE INTERPOSE applies to Android "
+      "reload groups only")
+  endif()
+  if(ARG_ABI_ID OR ARG_ENTRIES OR ARG_PLT_HEADER OR ARG_EXPORT_HEADER OR ARG_EXPORT_NAMESPACE)
+    message(FATAL_ERROR "nekomata_add_reload_group(${name}): MODE INTERPOSE discovers entries "
+      "and identifies the host by its build ID; ABI_ID, ENTRIES, PLT_HEADER, EXPORT_HEADER and "
+      "EXPORT_NAMESPACE do not apply")
+  endif()
+  if(NOT ARG_HOST_TARGET OR NOT TARGET ${ARG_HOST_TARGET})
+    message(FATAL_ERROR "nekomata_add_reload_group(${name}): MODE INTERPOSE requires "
+      "HOST_TARGET naming the shared library whose entries are redirected")
+  endif()
+  get_target_property(host_type ${ARG_HOST_TARGET} TYPE)
+  get_target_property(host_visibility ${ARG_HOST_TARGET} CXX_VISIBILITY_PRESET)
+  get_target_property(host_inlines_hidden ${ARG_HOST_TARGET} VISIBILITY_INLINES_HIDDEN)
+  if(NOT host_type STREQUAL "SHARED_LIBRARY")
+    message(FATAL_ERROR "nekomata_add_reload_group(${name}): HOST_TARGET must be a shared library")
+  endif()
+  if((host_visibility AND NOT host_visibility STREQUAL "default") OR host_inlines_hidden)
+    message(FATAL_ERROR "nekomata_add_reload_group(${name}): HOST_TARGET must export its "
+      "symbols with default visibility, inline functions included")
+  endif()
+
+  set(interpose_dir "${CMAKE_BINARY_DIR}/nekomata-android/${name}")
+  if(ARG_OFFER_ROOT)
+    set(offer_root "${ARG_OFFER_ROOT}")
+  else()
+    set(offer_root "${interpose_dir}")
+  endif()
+
+  add_library(${name}_module MODULE)
+  foreach(unit IN LISTS member_units)
+    set_target_properties(${unit} PROPERTIES POSITION_INDEPENDENT_CODE ON
+      CXX_VISIBILITY_PRESET default C_VISIBILITY_PRESET default VISIBILITY_INLINES_HIDDEN OFF)
+    # The host entries a generation replaces come from these objects.
+    target_compile_options(${unit} PRIVATE -fpatchable-function-entry=4)
+    target_sources(${name} INTERFACE $<TARGET_OBJECTS:${unit}>)
+    target_link_libraries(${name} INTERFACE ${unit})
+
+    get_target_property(unit_sources ${unit} NEKOMATA_SOURCES)
+    get_target_property(unit_dir ${unit} NEKOMATA_SOURCE_DIR)
+    set(generation_sources "")
+    foreach(source IN LISTS unit_sources)
+      cmake_path(ABSOLUTE_PATH source NORMALIZE BASE_DIRECTORY "${unit_dir}")
+      list(APPEND generation_sources "${source}")
+    endforeach()
+    add_library(${unit}_neko_generation OBJECT ${generation_sources})
+    set_target_properties(${unit}_neko_generation PROPERTIES POSITION_INDEPENDENT_CODE ON
+      CXX_VISIBILITY_PRESET default C_VISIBILITY_PRESET default VISIBILITY_INLINES_HIDDEN OFF)
+    target_compile_options(${unit}_neko_generation PRIVATE
+      $<TARGET_PROPERTY:${unit},COMPILE_OPTIONS>)
+    target_compile_definitions(${unit}_neko_generation PRIVATE
+      $<TARGET_PROPERTY:${unit},COMPILE_DEFINITIONS>)
+    target_include_directories(${unit}_neko_generation PRIVATE
+      $<TARGET_PROPERTY:${unit},INCLUDE_DIRECTORIES>)
+    target_link_libraries(${unit}_neko_generation PRIVATE $<TARGET_PROPERTY:${unit},LINK_LIBRARIES>)
+    target_link_libraries(${name}_module PRIVATE ${unit}_neko_generation)
+  endforeach()
+
+  # The host keeps a build ID; generations name it and link against its
+  # file without depending on its target.
+  target_link_options(${ARG_HOST_TARGET} PRIVATE -Wl,--build-id=sha1)
+  target_link_options(${name}_module PRIVATE
+    "-L$<TARGET_LINKER_FILE_DIR:${ARG_HOST_TARGET}>"
+    "-l:$<TARGET_LINKER_FILE_NAME:${ARG_HOST_TARGET}>")
+
+  set(module_request "${interpose_dir}/publish_$<CONFIG>.request")
+  file(GENERATE OUTPUT "${module_request}" CONTENT
+    "nekomata-publisher-request/1\n--root\n${offer_root}\n--key\n${publication_key}\n--group\n${group_id}\n--host\n$<TARGET_FILE:${ARG_HOST_TARGET}>\n--module\n$<TARGET_FILE:${name}_module>\n")
+  set(module_stamp "${interpose_dir}/$<CONFIG>.reload.stamp")
+  add_custom_command(
+    OUTPUT "${module_stamp}"
+    COMMAND ${neko_publisher_executable} android-interpose --request "${module_request}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${interpose_dir}"
+    COMMAND "${CMAKE_COMMAND}" -E touch "${module_stamp}"
+    DEPENDS ${neko_publisher_executable} "${module_request}" "$<TARGET_FILE:${name}_module>"
+    VERBATIM)
+  add_custom_target(${name}_reload DEPENDS "${module_stamp}")
+  add_dependencies(${name}_reload ${name}_module)
+endmacro()
+
 function(nekomata_add_reload_group name)
   cmake_parse_arguments(ARG ""
-    "GROUP_ID;ABI_ID;OFFER_ROOT;MANIFEST_URL;MANIFEST_PATH;PLT_HEADER;EXPORT_HEADER;EXPORT_NAMESPACE"
+    "GROUP_ID;ABI_ID;OFFER_ROOT;MANIFEST_URL;MANIFEST_PATH;PLT_HEADER;EXPORT_HEADER;EXPORT_NAMESPACE;MODE;HOST_TARGET"
     "SOURCES;UNITS;ENTRIES" ${ARGN})
   if(ARG_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR "nekomata_add_reload_group(${name}): unknown arguments "
@@ -86,7 +190,8 @@ function(nekomata_add_reload_group name)
     if(NOT NEKOMATA_PUBLISHER_EXECUTABLE)
       message(FATAL_ERROR "Android reload groups require a native NEKOMATA_PUBLISHER_EXECUTABLE")
     endif()
-    if(NOT ARG_MANIFEST_PATH OR IS_ABSOLUTE "${ARG_MANIFEST_PATH}" OR
+    # Interpose groups name their manifests at runtime, so the path is optional.
+    if((NOT ARG_MANIFEST_PATH AND NOT ARG_MODE) OR IS_ABSOLUTE "${ARG_MANIFEST_PATH}" OR
         ARG_MANIFEST_PATH MATCHES "(^|/)[.][.](/|$)" OR ARG_MANIFEST_URL)
       message(FATAL_ERROR "Android reload groups require MANIFEST_PATH relative to the device module root")
     endif()
@@ -174,6 +279,10 @@ function(nekomata_add_reload_group name)
   string(SHA256 compat_digest "${fingerprint}")
   string(SUBSTRING "${compat_digest}" 0 12 compat12)
   set(publication_key "${name}-${compat12}-$<CONFIG>")
+  if(ARG_MODE OR ARG_HOST_TARGET)
+    _nekomata_add_interpose_group()
+    return()
+  endif()
 
   if(module_platform)
     if(NOT ARG_ABI_ID)
