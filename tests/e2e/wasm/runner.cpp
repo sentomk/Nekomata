@@ -64,10 +64,10 @@ bool frame(double, void*) {
   if (!generation_a) {
     require(pending->status() != candidate_status::rejected, "A rejected");
     if (pending->status() != candidate_status::ready) {
-      require(!active.activate(*pending), "activated unfinished A");
+      require(active.activate(*pending) != activation_result::activated, "activated unfinished A");
       return true;
     }
-    require(active.activate(*pending), "A activation failed");
+    require(active.activate(*pending) == activation_result::activated, "A activation failed");
     generation_a = active.current();
     require(identify(*generation_a) == 1, "A identity");
     prepare("b.wasm", b_digest);
@@ -80,9 +80,10 @@ bool frame(double, void*) {
     require(identify(*generation_a) == 1, "loading B changed A's entry");
     if (pending->status() == candidate_status::ready && ticks_while_ready == 3) {
       const auto before = world;
-      require(active.activate(*pending), "B activation failed");
+      require(active.activate(*pending) == activation_result::activated, "B activation failed");
       require(pending->status() == candidate_status::activated, "candidate not consumed");
-      require(!active.activate(*pending), "candidate activated twice");
+      require(active.activate(*pending) != activation_result::activated,
+              "candidate activated twice");
       generation_b = active.current();
       require(generation_b != generation_a && identify(*generation_b) == 2, "B identity");
       require(generation_b->entry("update_world") != generation_a->entry("update_world"),
@@ -98,7 +99,8 @@ bool frame(double, void*) {
       require(pending->error() == rejection_cases[rejection_index].expected,
               "wrong rejection reason");
       require(!pending->message().empty(), "missing rejection diagnostic");
-      require(!active.activate(*pending), "rejected candidate activated");
+      require(active.activate(*pending) != activation_result::activated,
+              "rejected candidate activated");
       require(active.current() == generation_b && world == before,
               "rejection changed active state");
       rejection_reported = true;

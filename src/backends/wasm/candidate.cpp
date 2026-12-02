@@ -38,6 +38,10 @@ struct candidate::state {
   }
 };
 
+std::size_t prepared_module::entry_count() const noexcept {
+  return redirector_ != nullptr ? redirector_->redirected_count() : entries_.size();
+}
+
 module_function prepared_module::entry(std::string_view name) const noexcept {
   for (const auto& item : entries_) {
     if (item.name == name) {
@@ -56,8 +60,9 @@ candidate::candidate(module_loader& loader, std::string path, module_contract co
     : state_(std::make_shared<state>()) {
   state_->contract = std::move(contract);
   const auto& expected = state_->contract;
+  const bool redirect = expected.activation == activation_kind::redirect;
   if (path.empty() || path.find('\0') != std::string::npos || expected.abi_id.empty() ||
-      expected.abi_id.find('\0') != std::string::npos || expected.entries.empty()) {
+      expected.abi_id.find('\0') != std::string::npos || expected.entries.empty() != redirect) {
     state_->reject(candidate_error::invalid_contract, "invalid wasm module contract");
     return;
   }
@@ -90,6 +95,20 @@ candidate::candidate(module_loader& loader, std::string path, module_contract co
                                                               ? "wasm module load failed"
                                                               : std::move(result.message));
           }
+          return;
+        }
+        if (pending->contract.activation == activation_kind::redirect) {
+          auto* redirector = result.image->redirector();
+          if (redirector == nullptr) {
+            pending->reject(candidate_error::invalid_descriptor,
+                            "module image cannot redirect host entries");
+            return;
+          }
+          auto prepared = std::make_shared<prepared_module>();
+          prepared->redirector_ = redirector;
+          prepared->image_ = std::move(result.image);
+          pending->prepared = std::move(prepared);
+          pending->status = candidate_status::ready;
           return;
         }
         const auto* header = result.image->descriptor();
@@ -150,6 +169,12 @@ std::string_view candidate::message() const noexcept {
   return state_ ? std::string_view{state_->message} : std::string_view{};
 }
 
+std::size_t candidate::ready_entry_count() const noexcept {
+  return state_ && state_->status == candidate_status::ready && state_->prepared
+             ? state_->prepared->entry_count()
+             : 0;
+}
+
 void candidate::cancel() noexcept {
   if (state_ &&
       (state_->status == candidate_status::loading || state_->status == candidate_status::ready)) {
@@ -158,14 +183,24 @@ void candidate::cancel() noexcept {
   }
 }
 
-bool active_module::activate(candidate& prepared) noexcept {
+activation_result active_module::activate(candidate& prepared) noexcept {
   if (prepared.status() != candidate_status::ready) {
-    return false;
+    return activation_result::refused;
+  }
+  if (auto* redirector = prepared.state_->prepared->redirector_) {
+    switch (redirector->commit()) {
+    case redirect_commit::committed:
+      break;
+    case redirect_commit::rolled_back:
+      return activation_result::rolled_back;
+    case redirect_commit::rollback_failed:
+      return activation_result::rollback_failed;
+    }
   }
   prepared.state_->prepared->image_->keep_resident();
   current_ = std::move(prepared.state_->prepared);
   prepared.state_->status = candidate_status::activated;
-  return true;
+  return activation_result::activated;
 }
 
 std::shared_ptr<const prepared_module> active_module::current() const noexcept {

@@ -53,12 +53,22 @@ private:
 };
 
 inline constexpr std::string_view wasm_offer_format_name = "nekomata-wasm";
+inline constexpr std::string_view android_offer_format_name = "nekomata-android";
+/// Android generations whose entries are discovered from the module itself:
+/// the offer names no entries and `abi_id` identifies the host library build.
+inline constexpr std::string_view android_interpose_offer_format_name =
+    "nekomata-android-interpose";
 inline constexpr std::uint64_t wasm_offer_format_version = 1;
+
+/// True when offers in `format` carry no entry rows because the consumer
+/// discovers entries from the module.
+[[nodiscard]] bool offer_format_discovers_entries(std::string_view format) noexcept;
 
 [[nodiscard]] std::string_view wasm_offer_error_code_name(wasm_offer_error_code code) noexcept;
 
 /// Validates an offer value without accessing the network or filesystem.
-void validate_wasm_offer(const wasm_offer& offer, std::string_view source = "<memory>");
+void validate_wasm_offer(const wasm_offer& offer, std::string_view source = "<memory>",
+                         std::string_view format = wasm_offer_format_name);
 
 /// Parses and serializes the canonical line-oriented offer payload.
 [[nodiscard]] wasm_offer parse_wasm_offer(std::string_view text,

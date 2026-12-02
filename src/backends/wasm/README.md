@@ -47,6 +47,14 @@ candidate's typed error to `neko::reload_error_code`, preserving its diagnostic
 text. Load/descriptor failures are `object_rejected`, digest mismatches are
 `integrity`, and ABI/layout mismatches are `incompatible`. No candidate failure
 claims a rolled-back entry write through `commit_failed`.
+
+A contract with `activation_kind::redirect` names no entries. Its image
+supplies an `entry_redirector` that discovered the entries and prepared every
+write during loading; activation only calls its `commit()`. A commit that
+fails after restoring its earlier writes is a `commit_failed` rejection that
+leaves the previous generation active; one that cannot restore them makes
+`update()` throw. Offers in the `nekomata-android-interpose` format select this
+activation and carry no entry rows.
 Events are returned in ascending group ID order. Every group is an independent
 transaction: a rejection or pause in one does not block another. There is no
 cross-group atomic activation promise. Event storage and bookkeeping for all

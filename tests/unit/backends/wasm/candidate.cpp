@@ -3,6 +3,7 @@
 
 #include <backends/wasm/candidate.hpp>
 
+#include <memory>
 #include <utility>
 
 namespace {
@@ -78,14 +79,14 @@ TEST_CASE("preparation owns code without executing it; activation consumes a rea
   active_module active;
   candidate pending(loader, "a.wasm", contract());
   CHECK(pending.status() == candidate_status::loading);
-  CHECK_FALSE(active.activate(pending));
+  CHECK(active.activate(pending) == activation_result::refused);
   CHECK_FALSE(active.current());
   loader.finish(std::make_unique<test_image>(life));
   CHECK(pending.status() == candidate_status::ready);
   CHECK(calls == 0);
-  REQUIRE(active.activate(pending));
+  REQUIRE(active.activate(pending) == activation_result::activated);
   CHECK(pending.status() == candidate_status::activated);
-  CHECK_FALSE(active.activate(pending));
+  CHECK(active.activate(pending) == activation_result::refused);
   CHECK(life.pinned == 1);
   CHECK(calls == 0);
   active.current()->entry("tick")();
@@ -100,12 +101,12 @@ TEST_CASE("activation replaces the whole module and old entries remain usable") 
   active_module active;
   candidate a(loader, "a.wasm", contract());
   loader.finish(std::make_unique<test_image>(life_a));
-  REQUIRE(active.activate(a));
+  REQUIRE(active.activate(a) == activation_result::activated);
   const auto old = active.current();
   candidate b(loader, "b.wasm", contract());
   loader.finish(std::make_unique<test_image>(life_b, behavior_b));
   CHECK(active.current() == old);
-  REQUIRE(active.activate(b));
+  REQUIRE(active.activate(b) == activation_result::activated);
   active.current()->entry("tick")();
   old->entry("tick")();
   CHECK(calls == 11);
@@ -170,7 +171,7 @@ TEST_CASE("invalid descriptors reject and release their loader reference") {
   CHECK(life.released == 1);
   CHECK(life.pinned == 0);
   active_module active;
-  CHECK_FALSE(active.activate(pending));
+  CHECK(active.activate(pending) == activation_result::refused);
 }
 
 TEST_CASE("load failures carry a diagnostic") {
@@ -264,7 +265,7 @@ TEST_CASE("cancellation discards late success and late failure") {
   CHECK(pending.error() == candidate_error::none);
   CHECK(pending.message().empty());
   active_module active;
-  CHECK_FALSE(active.activate(pending));
+  CHECK(active.activate(pending) == activation_result::refused);
   CHECK(life.pinned == 0);
 }
 
@@ -291,7 +292,7 @@ TEST_CASE("moving a pending candidate transfers its completion") {
   loader.finish(std::make_unique<test_image>(life));
   CHECK(moved.status() == candidate_status::ready);
   active_module active;
-  REQUIRE(active.activate(moved));
+  REQUIRE(active.activate(moved) == activation_result::activated);
   moved.cancel();
   CHECK(moved.status() == candidate_status::activated);
   CHECK(life.pinned == 1);
@@ -345,7 +346,7 @@ TEST_CASE("prepared entries own a snapshot of the descriptor metadata") {
   original->entries[0].address = behavior_b;
   name[0] = 'x';
   active_module active;
-  REQUIRE(active.activate(pending));
+  REQUIRE(active.activate(pending) == activation_result::activated);
   REQUIRE(active.current()->entry("tick") != nullptr);
   active.current()->entry("tick")();
   CHECK(calls == 1);
@@ -358,7 +359,7 @@ TEST_CASE("rejected or cancelled candidates cannot displace the active module") 
   active_module active;
   candidate first(loader, "a.wasm", contract());
   loader.finish(std::make_unique<test_image>(life));
-  REQUIRE(active.activate(first));
+  REQUIRE(active.activate(first) == activation_result::activated);
   const auto before = active.current();
   candidate second(loader, "b.wasm", contract());
   SUBCASE("rejected") {
@@ -367,7 +368,7 @@ TEST_CASE("rejected or cancelled candidates cannot displace the active module") 
   SUBCASE("cancelled") {
     second.cancel();
   }
-  CHECK_FALSE(active.activate(second));
+  CHECK(active.activate(second) == activation_result::refused);
   CHECK(active.current() == before);
   CHECK(life.pinned == 1);
 }
@@ -391,3 +392,111 @@ TEST_CASE("incompatible headers are rejected without reading a descriptor tail")
 }
 
 } // namespace
+
+namespace {
+
+class test_redirector final : public entry_redirector {
+public:
+  redirect_commit commit() noexcept override {
+    ++commits;
+    return outcome;
+  }
+  std::size_t redirected_count() const noexcept override { return 4; }
+  std::size_t new_function_count() const noexcept override { return 2; }
+  std::size_t rebound_data_count() const noexcept override { return 3; }
+  redirect_commit outcome = redirect_commit::committed;
+  int commits = 0;
+};
+
+class redirect_image final : public module_image {
+public:
+  explicit redirect_image(test_redirector* redirector, lifetime& life)
+      : redirector_(redirector), life_(life) {}
+  ~redirect_image() override {
+    if (!resident_) {
+      ++life_.released;
+    }
+  }
+  const module_header* descriptor() const noexcept override { return nullptr; }
+  void keep_resident() noexcept override {
+    resident_ = true;
+    ++life_.pinned;
+  }
+  entry_redirector* redirector() noexcept override { return redirector_; }
+
+private:
+  test_redirector* redirector_;
+  lifetime& life_;
+  bool resident_ = false;
+};
+
+module_contract redirect_contract() {
+  module_contract value{"build-id:0123", {}, a_digest};
+  value.activation = activation_kind::redirect;
+  return value;
+}
+
+} // namespace
+
+TEST_CASE("redirect contracts discover entries instead of naming them") {
+  test_loader loader;
+  auto named = redirect_contract();
+  named.entries = {"tick"};
+  candidate with_entries(loader, "a.so", named);
+  CHECK(with_entries.error() == candidate_error::invalid_contract);
+
+  auto slots = contract();
+  slots.entries.clear();
+  candidate without_entries(loader, "a.so", slots);
+  CHECK(without_entries.error() == candidate_error::invalid_contract);
+}
+
+TEST_CASE("a redirect candidate needs an image that redirects entries") {
+  lifetime life;
+  test_loader loader;
+  candidate pending(loader, "a.so", redirect_contract());
+  loader.finish(std::make_unique<redirect_image>(nullptr, life));
+  CHECK(pending.status() == candidate_status::rejected);
+  CHECK(pending.error() == candidate_error::invalid_descriptor);
+  CHECK(pending.message() == "module image cannot redirect host entries");
+  CHECK(life.released == 1);
+}
+
+TEST_CASE("redirect activation commits through the image and reports its counts") {
+  lifetime life;
+  test_loader loader;
+  test_redirector redirector;
+  active_module active;
+  candidate pending(loader, "a.so", redirect_contract());
+  loader.finish(std::make_unique<redirect_image>(&redirector, life));
+  REQUIRE(pending.status() == candidate_status::ready);
+  CHECK(pending.ready_entry_count() == 4);
+  CHECK(redirector.commits == 0);
+
+  REQUIRE(active.activate(pending) == activation_result::activated);
+  CHECK(redirector.commits == 1);
+  CHECK(life.pinned == 1);
+  REQUIRE(active.current() != nullptr);
+  CHECK(active.current()->redirector() == &redirector);
+  CHECK(active.current()->entry_count() == 4);
+  CHECK(active.current()->entry("tick") == nullptr);
+  CHECK(pending.status() == candidate_status::activated);
+}
+
+TEST_CASE("a rolled-back redirect leaves the active module and candidate unchanged") {
+  lifetime life;
+  test_loader loader;
+  test_redirector failing;
+  failing.outcome = redirect_commit::rolled_back;
+  active_module active;
+  candidate pending(loader, "a.so", redirect_contract());
+  loader.finish(std::make_unique<redirect_image>(&failing, life));
+  CHECK(active.activate(pending) == activation_result::rolled_back);
+  CHECK(active.current() == nullptr);
+  CHECK(life.pinned == 0);
+  CHECK(pending.status() == candidate_status::ready);
+
+  failing.outcome = redirect_commit::rollback_failed;
+  CHECK(active.activate(pending) == activation_result::rollback_failed);
+  CHECK(active.current() == nullptr);
+}

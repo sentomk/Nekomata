@@ -171,7 +171,7 @@ publish_result publish_module_offer(const module_publish_request& request) {
   const file_lock lock(request.offer_root / ".publish.lock");
 
   const bool android = request.platform == module_platform::android;
-  const std::string_view format = android ? "nekomata-android" : wasm_offer_format_name;
+  const std::string_view format = android ? android_offer_format_name : wasm_offer_format_name;
   const char* extension = android ? ".so" : ".wasm";
   const auto sequence = next_module_sequence(modules, extension);
 

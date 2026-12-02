@@ -123,13 +123,25 @@ std::string_view wasm_offer_error_code_name(wasm_offer_error_code code) noexcept
   return "unknown";
 }
 
-void validate_wasm_offer(const wasm_offer& offer, std::string_view source) {
+bool offer_format_discovers_entries(std::string_view format) noexcept {
+  return format == android_interpose_offer_format_name;
+}
+
+void validate_wasm_offer(const wasm_offer& offer, std::string_view source,
+                         std::string_view format) {
   require_identity(offer.group_id, "group_id", source, 0);
   require_portable_path(offer.generation_id, "generation_id", false, source, 0);
   require_identity(offer.abi_id, "abi_id", source, 0);
   require_portable_path(offer.artifact_path, "artifact", true, source, 0);
   require_sha256(offer.sha256, source, 0);
 
+  if (offer_format_discovers_entries(format)) {
+    if (!offer.entries.empty()) {
+      reject(wasm_offer_error_code::unexpected_value, source, 0,
+             "entries are discovered from the module, not named by the offer");
+    }
+    return;
+  }
   if (offer.entries.empty()) {
     reject(wasm_offer_error_code::missing_field, source, 0, "at least one entry is required");
   }
@@ -231,6 +243,10 @@ wasm_offer parse_wasm_offer(std::string_view text, std::string_view source,
       continue;
     }
     if (directive == "entry") {
+      if (offer_format_discovers_entries(format)) {
+        reject(wasm_offer_error_code::unexpected_value, source, line_number,
+               "entries are discovered from the module, not named by the offer");
+      }
       std::string entry = read_quoted(row, source, line_number, "entry");
       require_end(row, source, line_number);
       require_portable_path(entry, "entry", false, source, line_number);
@@ -257,17 +273,17 @@ wasm_offer parse_wasm_offer(std::string_view text, std::string_view source,
   require_field(has_generation_id, "generation_id");
   require_field(has_abi_id, "abi_id");
   require_field(has_artifact, "artifact");
-  if (offer.entries.empty()) {
+  if (offer.entries.empty() && !offer_format_discovers_entries(format)) {
     reject(wasm_offer_error_code::missing_field, source, line_number + 1,
            "at least one entry is required");
   }
 
-  validate_wasm_offer(offer, source);
+  validate_wasm_offer(offer, source, format);
   return offer;
 }
 
 std::string serialize_wasm_offer(const wasm_offer& offer, std::string_view format) {
-  validate_wasm_offer(offer);
+  validate_wasm_offer(offer, "<memory>", format);
 
   std::ostringstream output;
   output << compose_magic_line(format, wasm_offer_format_version) << '\n';

@@ -167,3 +167,43 @@ TEST_CASE("supersession orders offers by sequence and identity") {
   mutated.sha256 = std::string(64, 'b');
   CHECK(neko::detail::compare_wasm_offers(mutated, &first) == wasm_offer_ordering::conflict);
 }
+
+TEST_CASE("interpose offers name no entries and round-trip without them") {
+  const auto format = neko::detail::android_interpose_offer_format_name;
+  CHECK(neko::detail::offer_format_discovers_entries(format));
+  CHECK_FALSE(neko::detail::offer_format_discovers_entries(neko::detail::wasm_offer_format_name));
+  CHECK_FALSE(
+      neko::detail::offer_format_discovers_entries(neko::detail::android_offer_format_name));
+
+  auto value = offer();
+  value.entries.clear();
+  const auto text = neko::detail::serialize_wasm_offer(value, format);
+  CHECK(text.rfind("nekomata-android-interpose/1\n", 0) == 0);
+  CHECK(text.find("entry ") == std::string::npos);
+  CHECK(neko::detail::parse_wasm_offer(text, "fixture", format) == value);
+
+  // The ordinary formats still require an entry list.
+  CHECK_THROWS_AS(static_cast<void>(neko::detail::serialize_wasm_offer(value)),
+                  neko::detail::wasm_offer_error);
+}
+
+TEST_CASE("interpose offers reject entry rows and entry values") {
+  const auto format = neko::detail::android_interpose_offer_format_name;
+  auto text = base();
+  text.replace(0, text.find('\n'), "nekomata-android-interpose/1");
+  try {
+    static_cast<void>(neko::detail::parse_wasm_offer(text, "fixture", format));
+    FAIL("an entry row must be rejected");
+  } catch (const neko::detail::wasm_offer_error& error) {
+    CHECK(error.code() == neko::detail::wasm_offer_error_code::unexpected_value);
+    CHECK(std::string_view{error.what()} ==
+          "invalid wasm offer 'fixture' at line 7: entries are discovered from the module, not "
+          "named by the offer");
+  }
+  try {
+    neko::detail::validate_wasm_offer(offer(), "memory", format);
+    FAIL("an entry value must be rejected");
+  } catch (const neko::detail::wasm_offer_error& error) {
+    CHECK(error.code() == neko::detail::wasm_offer_error_code::unexpected_value);
+  }
+}

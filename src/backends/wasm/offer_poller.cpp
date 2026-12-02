@@ -76,6 +76,9 @@ struct offer_poller::state {
     contract.abi_id = offer.abi_id;
     contract.entries = offer.entries;
     contract.sha256 = offer.sha256;
+    if (::neko::detail::offer_format_discovers_entries(format)) {
+      contract.activation = activation_kind::redirect;
+    }
     const std::string artifact_url = resolve_artifact_url(manifest_url, offer.artifact_path);
     const std::string accepted_id = offer.generation_id;
     const auto accepted_sequence = offer.sequence;

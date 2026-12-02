@@ -54,7 +54,8 @@ bool frame(double, void*) {
   if (stage == 1 && completions == 1) {
     require(pending->status() == candidate_status::cancelled,
             "late completion revived cancelled candidate");
-    require(!active.activate(*pending) && !active.current(), "cancelled code became active");
+    require(active.activate(*pending) != activation_result::activated && !active.current(),
+            "cancelled code became active");
     pending.reset();
     {
       observed_loader temporary_loader;
@@ -72,7 +73,8 @@ bool frame(double, void*) {
   }
   if (stage == 3 && completions == 3) {
     require(pending->status() == candidate_status::ready, "valid candidate not ready");
-    require(active.activate(*pending), "valid candidate failed after cancellation");
+    require(active.activate(*pending) == activation_result::activated,
+            "valid candidate failed after cancellation");
     snapshot = active.current();
     const auto identify = reinterpret_cast<identify_fn>(snapshot->entry("identify"));
     require(identify() == 1, "active identity");
@@ -87,7 +89,8 @@ bool frame(double, void*) {
   if (stage == 4 && completions == 4) {
     require(cached->status() == candidate_status::ready, "cached completion was not delivered");
     cached->cancel();
-    require(!active.activate(*cached), "cancelled ready candidate activated");
+    require(active.activate(*cached) != activation_result::activated,
+            "cancelled ready candidate activated");
     const auto identify = reinterpret_cast<identify_fn>(snapshot->entry("identify"));
     require(active.current() == snapshot && identify() == 1,
             "discarding cached candidate damaged active code");

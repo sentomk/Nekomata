@@ -122,6 +122,7 @@ void managed_session::unwatch(std::string_view group_id) {
     std::string applied_generation;
     std::string last_result;
     std::string refusal_result;
+    std::string rollback_result;
   };
   update_result result;
   std::vector<transaction> transactions;
@@ -151,9 +152,10 @@ void managed_session::unwatch(std::string_view group_id) {
       next.event.code = reload_error_code::object_rejected;
       next.event.message = "activation refused a ready candidate";
       next.refusal_result = next.event.message;
+      next.rollback_result = "an entry write failed; every earlier write was restored";
       next.applied_generation = accepted->generation_id;
       next.last_result = "applied generation '" + accepted->generation_id +
-                         "': " + std::to_string(accepted->entries.size()) + " function(s)";
+                         "': " + std::to_string(pending->ready_entry_count()) + " function(s)";
     } else {
       next.event.code = classify_candidate_error(pending->error());
       next.event.message = std::string{pending->message()};
@@ -167,17 +169,35 @@ void managed_session::unwatch(std::string_view group_id) {
     auto& value = *next.target;
     if (next.pending->status() == candidate_status::ready) {
       // The caller keeps reloadable code quiescent; activation does not allocate.
-      if (value.active.activate(*next.pending)) {
-        // Transparent redirection: the PLT slots registered for this group
-        // now point at the new generation, so ordinary call sites in the
-        // main module reach the fresh code without any application plumbing.
-        detail::apply_plt_slots(value.id, *value.active.current());
+      switch (value.active.activate(*next.pending)) {
+      case activation_result::activated: {
+        const auto& current = *value.active.current();
+        if (const auto* redirector = current.redirector()) {
+          next.event.new_function_count = redirector->new_function_count();
+          next.event.rebound_data_count = redirector->rebound_data_count();
+        } else {
+          // Transparent redirection: the PLT slots registered for this group
+          // now point at the new generation, so ordinary call sites in the
+          // main module reach the fresh code without any application plumbing.
+          detail::apply_plt_slots(value.id, current);
+        }
         next.event.status = update_status::applied;
         next.event.code = reload_error_code::none;
         next.event.message.clear();
-        next.event.redirected_function_count = value.active.current()->entry_count();
-      } else {
+        next.event.redirected_function_count = current.entry_count();
+        break;
+      }
+      case activation_result::refused:
         next.last_result = std::move(next.refusal_result);
+        break;
+      case activation_result::rolled_back:
+        next.event.code = reload_error_code::commit_failed;
+        next.event.message = std::move(next.rollback_result);
+        next.last_result = next.event.message;
+        break;
+      case activation_result::rollback_failed:
+        throw std::runtime_error("reload_session: group '" + value.id +
+                                 "' could not restore live entries after a failed write");
       }
     }
     if (next.event.status == update_status::applied) {

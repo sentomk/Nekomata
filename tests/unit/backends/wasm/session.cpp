@@ -1235,3 +1235,141 @@ TEST_CASE("destruction discards an outstanding artifact completion") {
   CHECK(released);
   CHECK_FALSE(scheduler.tasks[0]->active);
 }
+
+namespace {
+
+class session_redirector final : public entry_redirector {
+public:
+  redirect_commit commit() noexcept override { return outcome; }
+  std::size_t redirected_count() const noexcept override { return 5; }
+  std::size_t new_function_count() const noexcept override { return 1; }
+  std::size_t rebound_data_count() const noexcept override { return 2; }
+  redirect_commit outcome = redirect_commit::committed;
+};
+
+class session_redirect_image final : public module_image {
+public:
+  explicit session_redirect_image(session_redirector& redirector) : redirector_(redirector) {}
+  const module_header* descriptor() const noexcept override { return nullptr; }
+  void keep_resident() noexcept override {}
+  entry_redirector* redirector() noexcept override { return &redirector_; }
+
+private:
+  session_redirector& redirector_;
+};
+
+std::string interpose_offer_text(std::uint64_t sequence, std::string_view generation,
+                                 std::string_view abi = "build-id:0123") {
+  return "nekomata-android-interpose/1\n"
+         "group_id \"game\"\n"
+         "sequence " +
+         std::to_string(sequence) + "\ngeneration_id \"" + std::string(generation) +
+         "\"\nabi_id \"" + std::string(abi) + "\"\nartifact \"modules/gen.so\" \"" +
+         std::string(a_digest) + "\"\n";
+}
+
+group_registration interpose_group() {
+  module_contract expected{"build-id:0123", {}, {}};
+  expected.activation = activation_kind::redirect;
+  return {"game", "game/latest", {}, std::move(expected)};
+}
+
+} // namespace
+
+TEST_CASE("interpose groups apply redirecting generations and report their counts") {
+  test_loader loader;
+  scripted_fetcher fetcher;
+  manual_scheduler scheduler;
+  session_redirector redirector;
+  managed_session session{loader,
+                          fetcher,
+                          scheduler,
+                          {interpose_group()},
+                          neko::detail::android_interpose_offer_format_name};
+  session.watch();
+  poll(scheduler, fetcher, interpose_offer_text(1, "gen-1"));
+  REQUIRE(loader.opened_paths == std::vector<std::string>{"game/modules/gen.so"});
+  loader.finish(std::make_unique<session_redirect_image>(redirector));
+
+  const auto result = session.update();
+  REQUIRE(result.events.size() == 1);
+  const auto& event = result.events.front();
+  CHECK(event.status == update_status::applied);
+  CHECK(event.redirected_function_count == 5);
+  CHECK(event.new_function_count == 1);
+  CHECK(event.rebound_data_count == 2);
+  CHECK(session.snapshot().last_result == "applied generation 'gen-1': 5 function(s)");
+}
+
+TEST_CASE("interpose groups reject generations built against another host") {
+  test_loader loader;
+  scripted_fetcher fetcher;
+  manual_scheduler scheduler;
+  managed_session session{loader,
+                          fetcher,
+                          scheduler,
+                          {interpose_group()},
+                          neko::detail::android_interpose_offer_format_name};
+  session.watch();
+  poll(scheduler, fetcher, interpose_offer_text(1, "gen-1", "build-id:ffff"));
+  CHECK(loader.opened_paths.empty());
+
+  const auto result = session.update();
+  REQUIRE(result.events.size() == 1);
+  CHECK(result.events.front().status == update_status::rejected);
+  CHECK(result.events.front().code == reload_error_code::incompatible);
+}
+
+TEST_CASE("a rolled-back interpose commit is a commit_failed rejection") {
+  test_loader loader;
+  scripted_fetcher fetcher;
+  manual_scheduler scheduler;
+  session_redirector redirector;
+  redirector.outcome = redirect_commit::rolled_back;
+  managed_session session{loader,
+                          fetcher,
+                          scheduler,
+                          {interpose_group()},
+                          neko::detail::android_interpose_offer_format_name};
+  session.watch();
+  poll(scheduler, fetcher, interpose_offer_text(1, "gen-1"));
+  loader.finish(std::make_unique<session_redirect_image>(redirector));
+
+  const auto result = session.update();
+  REQUIRE(result.events.size() == 1);
+  const auto& event = result.events.front();
+  CHECK(event.status == update_status::rejected);
+  CHECK(event.code == reload_error_code::commit_failed);
+  CHECK(event.message == "an entry write failed; every earlier write was restored");
+  CHECK(event.redirected_function_count == 0);
+  CHECK(session.current("game") == nullptr);
+  CHECK(session.update().events.empty());
+
+  // A later generation recovers.
+  redirector.outcome = redirect_commit::committed;
+  poll(scheduler, fetcher, interpose_offer_text(2, "gen-2"));
+  loader.finish(std::make_unique<session_redirect_image>(redirector));
+  const auto recovered = session.update();
+  REQUIRE(recovered.events.size() == 1);
+  CHECK(recovered.events.front().status == update_status::applied);
+}
+
+TEST_CASE("a failed interpose rollback is fatal") {
+  test_loader loader;
+  scripted_fetcher fetcher;
+  manual_scheduler scheduler;
+  session_redirector redirector;
+  redirector.outcome = redirect_commit::rollback_failed;
+  managed_session session{loader,
+                          fetcher,
+                          scheduler,
+                          {interpose_group()},
+                          neko::detail::android_interpose_offer_format_name};
+  session.watch();
+  poll(scheduler, fetcher, interpose_offer_text(1, "gen-1"));
+  loader.finish(std::make_unique<session_redirect_image>(redirector));
+  REQUIRE_THROWS_WITH_AS(
+      static_cast<void>(session.update()),
+      "reload_session: group 'game' could not restore live entries after a failed write",
+      std::runtime_error);
+}

@@ -80,6 +80,12 @@ struct update_event {
   std::string generation_id;
   std::string message;
   std::size_t redirected_function_count = 0; ///< patched native entries or activated WASM entries
+  /// Android interpose generations only: functions the host does not define,
+  /// reachable from the generation's own code.
+  std::size_t new_function_count = 0;
+  /// Android interpose generations only: data references bound back to the
+  /// host's existing objects, such as singletons and vtables.
+  std::size_t rebound_data_count = 0;
 };
 
 /// The result of one `update()` call. An empty event list means nothing was
