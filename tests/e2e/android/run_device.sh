@@ -10,3 +10,9 @@ adb push "$build/session/android_session" "$build/session/libandroid_test_host.s
 adb shell mkdir "$remote/counter"
 adb push "$build/session/counter/modules" "$remote/counter/"
 adb shell "LD_LIBRARY_PATH=$remote" "$remote/android_session" "$remote"
+
+adb push "$build/interpose/android_interpose" "$build/interpose/libinterpose_host.so" \
+  "$build/interpose/"offer{1,2,3,4} "$remote/"
+adb shell mkdir "$remote/hot"
+adb push "$build/interpose/hot/modules" "$remote/hot/"
+adb shell "LD_LIBRARY_PATH=$remote" "$remote/android_interpose" "$remote"

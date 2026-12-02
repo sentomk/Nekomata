@@ -54,3 +54,27 @@ done
 # A no-op rebuild must leave the published offer untouched.
 cmake --build "$build/session" --target counter_reload
 cmp "$stream/latest" "$build/session/offer5"
+
+# Interpose generations redirect the host's own entries: the host is built
+# once, each generation recompiles one translation unit against it.
+stream="$build/interpose/hot"
+for generation in 1 2; do
+  cmake -S "$root/tests/e2e/android/interpose" -B "$build/interpose" "${android_args[@]}" \
+    "-Dnekomata_DIR=$build/package/lib/cmake/nekomata" "-DGENERATION=$generation"
+  cmake --build "$build/interpose"
+  "$build/host-tools/tools/neko_publisher/neko_publisher" android-interpose \
+    --root "$stream" --key hot --group hot --host "$build/interpose/libinterpose_host.so" \
+    --module "$build/interpose/libinterpose_generation.so"
+  grep -Fqx 'nekomata-android-interpose/1' "$stream/latest"
+  ! grep -q '^entry ' "$stream/latest"
+  cp "$stream/latest" "$build/interpose/offer$generation"
+done
+# Rejections reuse generation 1's artifact under later sequences: offer 3
+# names another host build, offer 4 a corrupt digest.
+digest=$(awk '$1 == "artifact" {gsub(/"/, ""); print $3}' "$build/interpose/offer1")
+last=$(awk '$1 == "sequence" {print $2}' "$build/interpose/offer2")
+sed -e "s/^sequence .*/sequence $((last + 1))/" -e 's/^generation_id .*/generation_id "g-other-host"/' \
+  -e 's/^abi_id "build-id:[0-9a-f]*"/abi_id "build-id:00"/' "$build/interpose/offer1" \
+  > "$build/interpose/offer3"
+sed -e "s/^sequence .*/sequence $((last + 2))/" -e 's/^generation_id .*/generation_id "g-corrupt"/' \
+  -e "s/$digest/$(printf '%064d' 0)/" "$build/interpose/offer1" > "$build/interpose/offer4"

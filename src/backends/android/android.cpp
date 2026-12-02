@@ -1,6 +1,7 @@
 #include <neko/android.hpp>
 #include <neko/backend.hpp>
 
+#include "interpose.hpp"
 #include "local_module.hpp"
 #include <algorithm>
 #include <atomic>
@@ -47,15 +48,33 @@ public:
   }
 };
 
+std::string under_root(const std::filesystem::path& root, const std::filesystem::path& relative) {
+  if (relative.empty() || relative.is_absolute() ||
+      std::find(relative.begin(), relative.end(), "..") != relative.end()) {
+    throw std::invalid_argument("Android manifest must be relative to the module root");
+  }
+  return (root / relative).string();
+}
+
 std::vector<wasm::group_registration> groups_for(const std::filesystem::path& root) {
   auto groups = wasm::detail::discover_groups();
   for (auto& group : groups) {
-    const std::filesystem::path relative{group.manifest_url};
-    if (relative.is_absolute() ||
-        std::find(relative.begin(), relative.end(), "..") != relative.end()) {
-      throw std::invalid_argument("Android manifest must be relative to the module root");
-    }
-    group.manifest_url = (root / relative).string();
+    group.manifest_url = under_root(root, group.manifest_url);
+  }
+  return groups;
+}
+
+std::vector<wasm::group_registration> interpose_groups(const interpose_options& options,
+                                                       const std::string& host_identity) {
+  if (options.groups.empty()) {
+    throw std::invalid_argument("Android interpose: at least one reload group is required");
+  }
+  std::vector<wasm::group_registration> groups;
+  for (const auto& group : options.groups) {
+    wasm::module_contract expected{host_identity, {}, {}};
+    expected.activation = wasm::activation_kind::redirect;
+    groups.push_back({group.group_id, under_root(options.root, group.manifest_path),
+                      wasm::make_offer_logger(), std::move(expected)});
   }
   return groups;
 }
@@ -63,9 +82,19 @@ std::vector<wasm::group_registration> groups_for(const std::filesystem::path& ro
 class android_session final : public backend::session_driver {
 public:
   explicit android_session(const std::filesystem::path& root)
-      : groups_(groups_for(root)),
-        session_(loader_, fetcher_, scheduler_, groups_, "nekomata-android") {
+      : groups_(groups_for(root)), session_(loader_, fetcher_, scheduler_, groups_,
+                                            ::neko::detail::android_offer_format_name) {
     wasm::detail::validate_plt_slots(groups_);
+    worker_ = std::thread([this] { observe(); });
+  }
+
+  // Interpose sessions redirect the host's own entries; no slots take part.
+  explicit android_session(const interpose_options& options)
+      : host_(std::make_unique<interpose_host>(options.host_library)),
+        groups_(interpose_groups(options, host_->identity())), loader_(*host_),
+        session_(loader_, fetcher_, scheduler_, groups_,
+                 ::neko::detail::android_interpose_offer_format_name),
+        interpose_(true) {
     worker_ = std::thread([this] { observe(); });
   }
 
@@ -80,13 +109,13 @@ public:
 
   void watch() override {
     const std::lock_guard lock(mutex_);
-    wasm::detail::validate_plt_slots(groups_);
+    validate_slots();
     session_.watch();
     wake_.notify_one();
   }
   void watch(std::string_view id) override {
     const std::lock_guard lock(mutex_);
-    wasm::detail::validate_plt_slots(groups_);
+    validate_slots();
     session_.watch(id);
     wake_.notify_one();
   }
@@ -114,6 +143,12 @@ public:
   }
 
 private:
+  void validate_slots() const {
+    if (!interpose_) {
+      wasm::detail::validate_plt_slots(groups_);
+    }
+  }
+
   void observe() {
     std::unique_lock lock(mutex_);
     try {
@@ -127,6 +162,7 @@ private:
   }
 
   session_claim claim_;
+  std::unique_ptr<interpose_host> host_;
   std::vector<wasm::group_registration> groups_;
   local_module_loader loader_;
   local_manifest_fetcher fetcher_;
@@ -136,6 +172,7 @@ private:
   std::condition_variable wake_;
   bool stopping_ = false;
   std::exception_ptr failure_;
+  bool interpose_ = false;
   std::thread worker_;
 };
 } // namespace
@@ -146,5 +183,10 @@ backend_handle create_backend(const std::filesystem::path& root) {
 
 backend_handle create_backend() {
   return create_backend(std::filesystem::current_path());
+}
+
+backend_handle create_interpose_backend(interpose_options options) {
+  options.root = std::filesystem::absolute(options.root);
+  return backend::make_handle(std::make_unique<android_session>(options));
 }
 } // namespace neko::android

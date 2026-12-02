@@ -113,6 +113,34 @@ bash tests/e2e/android/build_consumer.sh "$ANDROID_NDK_HOME" build/android
 bash tests/e2e/android/run_device.sh build/android
 ```
 
+### Interpose groups
+
+Slots need every reloadable entry declared up front. An interpose group
+instead replaces the host library's own functions: recompile any of the host's
+translation units, link the result against the unchanged host, and publish it
+with `neko_publisher android-interpose --host <library> --module <generation>`.
+Every strong function the generation defines that the host also defines is
+redirected at the host's entry, so direct, member and virtual calls from
+unchanged code reach it. Data both define, such as inline singletons, guards
+and vtables, is bound to the host's object.
+
+```cpp
+neko::reload_session session{neko::android::create_interpose_backend(
+    {module_root, "libhost.so", {{"logic", "logic/latest"}}})};
+session.watch();
+// At a safe point, with every caller of the host's reloadable code quiescent:
+(void)session.update();
+```
+
+The host must export its symbols with default visibility (inline functions
+included), keep a GNU build ID and be built with
+`-fpatchable-function-entry=4`; generations must keep default visibility and
+must not be linked with `-Bsymbolic`. A generation is applied only to the host
+build whose ID its offer names. State that is local to a reloaded translation
+unit, such as a file-scope variable or a static inside a non-inline function,
+starts fresh in each generation. The
+[interpose fixture](tests/e2e/android/interpose/) runs with the commands above.
+
 ## Try it (Linux)
 
 ```sh
