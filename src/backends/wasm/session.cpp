@@ -30,7 +30,8 @@ struct managed_session::group {
 };
 
 managed_session::managed_session(module_loader& loader, manifest_fetcher& fetcher,
-                                 poll_scheduler& scheduler, std::vector<group_registration> groups)
+                                 poll_scheduler& scheduler, std::vector<group_registration> groups,
+                                 std::string_view format)
     : scheduler_(scheduler) {
   std::sort(groups.begin(), groups.end(),
             [](const auto& a, const auto& b) { return a.group_id < b.group_id; });
@@ -49,7 +50,7 @@ managed_session::managed_session(module_loader& loader, manifest_fetcher& fetche
     value->poller =
         std::make_shared<offer_poller>(loader, fetcher, std::move(registration.manifest_url),
                                        std::move(registration.on_diagnostics), value->id,
-                                       std::move(registration.expected_contract));
+                                       std::move(registration.expected_contract), format);
     groups_.push_back(std::move(value));
   }
 }

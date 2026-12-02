@@ -35,3 +35,7 @@ endif()
 # The Windows runtime half gates itself inside pe/.
 add_subdirectory(pe)
 add_subdirectory(wasm)
+
+if(ANDROID AND CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
+  add_subdirectory(android)
+endif()

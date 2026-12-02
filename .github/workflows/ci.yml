@@ -43,6 +43,17 @@ jobs:
       - name: Test
         run: bash scripts/test.sh ${{ matrix.preset }}
 
+  android:
+    name: Android arm64 / installed consumer
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build with the Android NDK
+        run: |
+          ndk_version=27.2.12479018
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;${ndk_version}"
+          bash tests/e2e/android/build_consumer.sh "$ANDROID_HOME/ndk/${ndk_version}" build/android
+
   wasm:
     name: wasm / Emscripten 6.0.9 / Chrome
     runs-on: ubuntu-24.04
@@ -102,7 +113,7 @@ jobs:
   # Backend directories are skipped by design on this platform.
   kernel-portability:
     name: kernel-only / macOS arm64
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
@@ -126,7 +137,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-14]
+        os: [ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

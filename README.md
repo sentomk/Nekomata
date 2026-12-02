@@ -38,8 +38,8 @@ has tried yet.
 | Cross-TU references | supported inside one published generation — fresh code can call functions and access mutable objects defined by sibling objects, including brand-new symbols |
 | New globals | simple mutable `.data`/`.bss` objects receive persistent storage; thread-local, dynamic/non-trivial initialization, initializer relocations, and changed layouts are refused |
 | Virtual functions | not supported yet — a vtable that needs relocation is refused with a diagnostic |
-| Optimized builds (`-O2`) | not supported yet — an inlined function has no body of its own |
-| Platforms | Linux/ELF runtime; kernel and TUI portability builds on macOS and Windows |
+| Optimized builds (`-O2`) | Android arm64 reload groups support `-O2`; the Linux/ELF object backend requires `-O0` |
+| Platforms | Linux/ELF, Android arm64 shared modules and browser WASM side modules |
 | Compilers | GCC ≥ 11 or Clang ≥ 14 for live reload; MSVC 2022 for portability builds |
 | TUI reload control | experimental — its manual trigger does not coordinate application threads yet |
 
@@ -57,6 +57,61 @@ write and committed together or rolled back together. See the
 publishes new behavior generations into it, including a bug fix, while the
 world keeps its state. [`examples/flock`](examples/flock/) is its source; run
 it locally to edit the C++ yourself and watch each save reload.
+
+## Try it on Android arm64
+
+Android arm64 applications can consume `nekomata::neko` and declare reload
+groups with C++17. Build the Nekomata runtime with a C++20 toolchain. The
+package and application must use compatible Android C++ runtime libraries.
+
+The Android backend reloads declared groups of native functions. The Android
+linker loads an immutable shared library per generation. Code inside the group
+can be optimized and inlined. Calls from the host go through a typed
+`neko::android::plt_slot<decltype(function)>`. Keep persistent state in the host
+and pass it to the group. Module globals belong to their own generation.
+
+```cmake
+find_package(nekomata CONFIG REQUIRED)
+include("${nekomata_DIR}/nekomata.cmake")
+nekomata_add_reload_group(counter SOURCES module.cpp GROUP_ID counter
+  ABI_ID counter-v1 ENTRIES advance EXPORT_HEADER module.hpp
+  PLT_HEADER slots.hpp MANIFEST_PATH counter/latest)
+target_link_libraries(my_native_host PRIVATE nekomata::neko counter)
+```
+
+Declare `int advance(int*)` in `module.hpp`. In `slots.hpp`, include that header
+and `<neko/android.hpp>`, then define
+`neko::android::plt_slot<decltype(advance)> advance_slot{"counter", "advance"};`.
+The generated host registration includes this definition once. Host callers
+can use an extern declaration of the slot.
+
+```cpp
+neko::reload_session session{neko::android::create_backend(module_root)};
+session.watch();
+// At a safe point, with every caller of this group quiescent:
+(void)session.update();
+if (advance_slot) advance_slot(&host_counter);
+```
+
+Build the host publisher natively and set `NEKOMATA_PUBLISHER_EXECUTABLE` to
+its path when configuring the Android build. After an edit, build the
+`counter_reload` target. Under `nekomata-android/counter` in the build tree,
+copy the newly named file from `modules/` to `module_root/counter/modules/`
+in the development app's private directory and mark it read-only. Then transfer `latest` to a
+temporary file beside the device manifest and rename it to `counter/latest`.
+The next successful `update()` switches all entries together. Loaded
+generations remain resident so previously issued pointers stay valid.
+Keep module initialization side-effect free. Change `ABI_ID` and rebuild
+the host when entry signatures or persistent state layouts change.
+
+With an Android NDK, CMake, Ninja and an attached arm64 device, the
+[installed-package fixture](tests/e2e/android/session/) exercises five
+generations, including ABI and digest rejection, in one native process:
+
+```sh
+bash tests/e2e/android/build_consumer.sh "$ANDROID_NDK_HOME" build/android
+bash tests/e2e/android/run_device.sh build/android
+```
 
 ## Try it (Linux)
 
@@ -194,7 +249,7 @@ provide CMake ≥ 3.21 and Ninja.
 
 Platform notes:
 
-- **Linux** — the primary target and the only live-reload runtime today.
+- **Linux** — the primary target for object-file reload.
 - **macOS** — the platform-neutral kernel builds; the TUI also builds when
   enabled, but there is no runtime backend.
 - **Windows** — the kernel and TUI build under MSVC; there is no PE/PDB runtime

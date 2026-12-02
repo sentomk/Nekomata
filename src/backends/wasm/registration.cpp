@@ -52,12 +52,13 @@ std::vector<group_registration> read_group_records(const group_record* first) {
   std::vector<group_registration> result;
   for (auto* record = first; record; record = record->next) {
     if (!valid_text(record->group_id) || !valid_text(record->manifest_url) ||
-        !valid_text(record->abi_id) || record->entries.empty()) {
+        !valid_text(record->abi_id) || (record->entries == nullptr || record->entry_count == 0)) {
       throw std::invalid_argument(
           "wasm registration: nonempty ID, URL, ABI and entries are required");
     }
     module_contract contract{std::string{record->abi_id}, {}, {}};
-    for (auto name : record->entries) {
+    for (std::size_t i = 0; i < record->entry_count; ++i) {
+      auto name = record->entries[i];
       if (!valid_text(name) || std::find(contract.entries.begin(), contract.entries.end(), name) !=
                                    contract.entries.end()) {
         throw std::invalid_argument("wasm registration: entry names must be nonempty and unique");

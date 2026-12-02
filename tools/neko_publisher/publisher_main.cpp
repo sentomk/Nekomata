@@ -197,9 +197,9 @@ int run_descriptor(int argc, char** argv) {
 
 } // namespace
 
-// Publishes one browser offer: consumes the side module and ordered entry
+// Publishes one module offer: consumes the side module and ordered entry
 // set, and releases artifact plus polled manifest atomically.
-int run_wasm(int argc, char** argv) {
+int run_module(int argc, char** argv) {
   std::vector<std::string> request_arguments;
   std::vector<char*> request_argv;
   if (argc == 4 && std::string{argv[2]} == "--request") {
@@ -221,7 +221,10 @@ int run_wasm(int argc, char** argv) {
     return usage();
   }
 
-  neko::detail::wasm_publish_request request;
+  neko::detail::module_publish_request request;
+  if (std::string_view{argv[1]} == "android") {
+    request.platform = neko::detail::module_platform::android;
+  }
   for (int i = 2; i < argc; ++i) {
     const std::string flag = argv[i];
     const auto value = [argc, argv, &i]() -> const char* {
@@ -272,7 +275,7 @@ int run_wasm(int argc, char** argv) {
   }
 
   try {
-    const auto result = neko::detail::publish_wasm_offer(request);
+    const auto result = neko::detail::publish_module_offer(request);
     std::cout << result.sequence << ' ' << result.generation_id << '\n';
     return 0;
   } catch (const std::exception& error) {
@@ -285,8 +288,8 @@ int main(int argc, char** argv) {
   if (argc > 1 && std::string{argv[1]} == "descriptor") {
     return run_descriptor(argc, argv);
   }
-  if (argc > 1 && std::string{argv[1]} == "wasm") {
-    return run_wasm(argc, argv);
+  if (argc > 1 && (std::string_view{argv[1]} == "wasm" || std::string_view{argv[1]} == "android")) {
+    return run_module(argc, argv);
   }
 
   std::vector<std::string> request_arguments;

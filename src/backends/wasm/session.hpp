@@ -35,7 +35,8 @@ public:
   // Group IDs must be nonempty and unique. All groups start disabled;
   // dependencies must outlive this session. Registration is fixed at construction.
   managed_session(module_loader& loader, manifest_fetcher& fetcher, poll_scheduler& scheduler,
-                  std::vector<group_registration> groups);
+                  std::vector<group_registration> groups,
+                  std::string_view format = ::neko::detail::wasm_offer_format_name);
   ~managed_session();
   managed_session(const managed_session&) = delete;
   managed_session& operator=(const managed_session&) = delete;

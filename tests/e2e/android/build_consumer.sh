@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Cross-build the installed package and link the same consumer used on hosts.
+set -euo pipefail
+
+ndk="${1:?usage: build_consumer.sh <android-ndk> <build-directory>}"
+build="${2:?usage: build_consumer.sh <android-ndk> <build-directory>}"
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
+mkdir -p "$build"
+build=$(cd "$build" && pwd)
+android_args=(
+  -G Ninja
+  "-DCMAKE_TOOLCHAIN_FILE=$ndk/build/cmake/android.toolchain.cmake"
+  -DANDROID_ABI=arm64-v8a
+  -DANDROID_PLATFORM=android-26
+  -DANDROID_STL=c++_static
+  -DCMAKE_BUILD_TYPE=Debug
+)
+cmake -S "$root" -B "$build/library" "${android_args[@]}" \
+  -DNEKOMATA_BUILD_TESTS=OFF -DNEKOMATA_BUILD_EXAMPLES=OFF -DNEKOMATA_BUILD_TOOLS=OFF
+cmake --build "$build/library"
+cmake --install "$build/library" --prefix "$build/package"
+cmake -S "$root/tests/tooling/install/consumer" -B "$build/consumer" "${android_args[@]}" \
+  "-Dnekomata_DIR=$build/package/lib/cmake/nekomata"
+cmake --build "$build/consumer"
+cmake -S "$root" -B "$build/host-tools" -G Ninja -DNEKOMATA_BUILD_TESTS=OFF \
+  -DNEKOMATA_BUILD_EXAMPLES=OFF -DNEKOMATA_ENABLE_DWARF_INSPECTION=OFF
+cmake --build "$build/host-tools" --target neko_publisher
+stream="$build/session/counter"
+previous_sequence=0
+for generation in 1 2 3 4 5; do
+  step=$generation
+  abi=counter-v1
+  if [[ $generation == 3 ]]; then abi=incompatible; fi
+  if [[ $generation == 5 ]]; then step=1; fi
+  cmake -S "$root/tests/e2e/android/session" -B "$build/session" "${android_args[@]}" \
+    -DCMAKE_BUILD_TYPE=RelWithDebInfo "-Dnekomata_DIR=$build/package/lib/cmake/nekomata" \
+    "-DNEKOMATA_PUBLISHER_EXECUTABLE=$build/host-tools/tools/neko_publisher/neko_publisher" \
+    "-DSTEP=$step" "-DCOUNTER_ABI=$abi" "-DOFFER_ROOT=$stream"
+  if [[ $generation == 1 ]]; then cmake --build "$build/session" --target android_session; fi
+  cmake --build "$build/session" --target counter_reload
+  sequence=$(awk '$1 == "sequence" {print $2}' "$stream/latest")
+  (( sequence > previous_sequence ))
+  previous_sequence=$sequence
+  artifact=$(awk '$1 == "artifact" {gsub(/"/, ""); print $2}' "$stream/latest")
+  digest=$(cmake -E sha256sum "$stream/$artifact" | cut -d' ' -f1)
+  grep -Fqx "artifact \"$artifact\" \"$digest\"" "$stream/latest"
+  grep -Fqx 'nekomata-android/1' "$stream/latest"
+  case $generation in
+    3) sed 's/^abi_id "incompatible"/abi_id "counter-v1"/' "$stream/latest" ;;
+    4) sed "s/$digest/$(printf '%064d' 0)/" "$stream/latest" ;;
+    *) cat "$stream/latest" ;;
+  esac > "$build/session/offer$generation"
+done
+# A no-op rebuild must leave the published offer untouched.
+cmake --build "$build/session" --target counter_reload
+cmp "$stream/latest" "$build/session/offer5"

@@ -51,7 +51,8 @@ public:
 
   offer_poller(module_loader& loader, manifest_fetcher& fetcher, std::string manifest_url,
                event_callback on_event = {}, std::string expected_group = {},
-               module_contract expected_contract = {});
+               module_contract expected_contract = {},
+               std::string_view format = ::neko::detail::wasm_offer_format_name);
   ~offer_poller();
   offer_poller(const offer_poller&) = delete;
   offer_poller& operator=(const offer_poller&) = delete;

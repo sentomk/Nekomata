@@ -15,7 +15,9 @@
 // stay commented until the backend lands ("not supported yet").
 #if defined(__EMSCRIPTEN__)
 #include <neko/wasm.hpp>
-#elif defined(__linux__)
+#elif defined(__ANDROID__) && defined(__aarch64__)
+#include <neko/android.hpp>
+#elif defined(__linux__) && !defined(__ANDROID__)
 #include <neko/elf.hpp>
 #elif defined(_WIN32)
 // #include <neko/pe.hpp>   // not supported yet

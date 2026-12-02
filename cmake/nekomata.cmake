@@ -13,9 +13,9 @@
 #                  contract and the embedded descriptor. For UNITS: an
 #                  INTERFACE library injecting every member unit's objects
 #                  and the descriptor into its direct consumer.
-#                  On Emscripten, both forms are INTERFACE libraries carrying
-#                  only generated page registration, never the hot objects.
-#                  ABI_ID, ENTRIES and MANIFEST_URL define the host contract;
+#                  On Emscripten and Android, both forms are INTERFACE libraries carrying
+#                  only generated host registration, never the hot objects.
+#                  ABI_ID, ENTRIES and MANIFEST_URL (Android: MANIFEST_PATH) define the host contract;
 #                  OFFER_ROOT selects the publication directory.
 #                  EXPORT_HEADER and EXPORT_NAMESPACE let the adapter generate
 #                  the side-module descriptor from declared application functions.
@@ -41,9 +41,14 @@ function(nekomata_add_reload_unit name)
   endif()
 
   add_library(${name} OBJECT ${ARG_SOURCES})
-  target_compile_options(${name} PRIVATE
-    -O0 -fno-pie -fno-pic -fno-exceptions -fno-asynchronous-unwind-tables)
-  set_target_properties(${name} PROPERTIES POSITION_INDEPENDENT_CODE OFF)
+  if(ANDROID)
+    set_target_properties(${name} PROPERTIES POSITION_INDEPENDENT_CODE ON
+      CXX_VISIBILITY_PRESET hidden C_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+  else()
+    target_compile_options(${name} PRIVATE
+      -O0 -fno-pie -fno-pic -fno-exceptions -fno-asynchronous-unwind-tables)
+    set_target_properties(${name} PROPERTIES POSITION_INDEPENDENT_CODE OFF)
+  endif()
   # The group discovers each unit's sources and declaration directory to
   # compute logical member keys and aggregate publication objects.
   set_property(TARGET ${name} PROPERTY NEKOMATA_SOURCES ${ARG_SOURCES})
@@ -52,7 +57,7 @@ endfunction()
 
 function(_nekomata_cpp_string output value)
   if(value MATCHES "[\r\n]" OR value MATCHES "\\$<")
-    message(FATAL_ERROR "WASM registration strings must not contain newlines or generator expressions")
+    message(FATAL_ERROR "Module registration strings must not contain newlines or generator expressions")
   endif()
   string(REPLACE "\\" "\\\\" value "${value}")
   string(REPLACE "\"" "\\\"" value "${value}")
@@ -61,7 +66,7 @@ endfunction()
 
 function(nekomata_add_reload_group name)
   cmake_parse_arguments(ARG ""
-    "GROUP_ID;ABI_ID;OFFER_ROOT;MANIFEST_URL;PLT_HEADER;EXPORT_HEADER;EXPORT_NAMESPACE"
+    "GROUP_ID;ABI_ID;OFFER_ROOT;MANIFEST_URL;MANIFEST_PATH;PLT_HEADER;EXPORT_HEADER;EXPORT_NAMESPACE"
     "SOURCES;UNITS;ENTRIES" ${ARGN})
   if(ARG_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR "nekomata_add_reload_group(${name}): unknown arguments "
@@ -73,9 +78,24 @@ function(nekomata_add_reload_group name)
   if(NOT ARG_SOURCES AND NOT ARG_UNITS)
     message(FATAL_ERROR "nekomata_add_reload_group(${name}): SOURCES or UNITS is required")
   endif()
-  # Emscripten projects cannot build the host publisher with their own
-  # toolchain; they point NEKOMATA_PUBLISHER_EXECUTABLE at a native build's
-  # or install's tool instead.
+  set(module_platform "")
+  if(ANDROID)
+    if(NOT CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
+      message(FATAL_ERROR "Android reload groups require arm64-v8a")
+    endif()
+    if(NOT NEKOMATA_PUBLISHER_EXECUTABLE)
+      message(FATAL_ERROR "Android reload groups require a native NEKOMATA_PUBLISHER_EXECUTABLE")
+    endif()
+    if(NOT ARG_MANIFEST_PATH OR IS_ABSOLUTE "${ARG_MANIFEST_PATH}" OR
+        ARG_MANIFEST_PATH MATCHES "(^|/)[.][.](/|$)" OR ARG_MANIFEST_URL)
+      message(FATAL_ERROR "Android reload groups require MANIFEST_PATH relative to the device module root")
+    endif()
+    set(module_platform android)
+  elseif(ARG_MANIFEST_PATH)
+    message(FATAL_ERROR "MANIFEST_PATH applies to Android reload groups only")
+  elseif(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
+    set(module_platform wasm)
+  endif()
   if(DEFINED NEKOMATA_PUBLISHER_EXECUTABLE)
     set(neko_publisher_executable "${NEKOMATA_PUBLISHER_EXECUTABLE}")
   else()
@@ -107,7 +127,7 @@ function(nekomata_add_reload_group name)
   # SOURCES form creates its own internal unit; UNITS form validates that
   # every unit was declared by nekomata_add_reload_unit.
   if(ARG_SOURCES)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
+    if(module_platform)
       nekomata_add_reload_unit(${name}_neko_unit SOURCES ${ARG_SOURCES})
       set(member_units "${name}_neko_unit")
     else()
@@ -129,9 +149,8 @@ function(nekomata_add_reload_group name)
   endif()
 
   # Create the group target.
-  # Native groups carry baseline objects; browser groups carry only registration.
-  if(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
-    # A browser consumer links registration only, never side-module objects.
+  # Side-module groups carry host registration.
+  if(module_platform)
     add_library(${name} INTERFACE)
   elseif(ARG_UNITS)
     add_library(${name} INTERFACE)
@@ -156,59 +175,53 @@ function(nekomata_add_reload_group name)
   string(SUBSTRING "${compat_digest}" 0 12 compat12)
   set(publication_key "${name}-${compat12}-$<CONFIG>")
 
-  if(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
-    # Browser flavor: the units link into one side module, and the publisher
-    # releases it as a `nekomata-wasm/1` offer behind an atomically replaced
-    # `latest`. The group target carries a generated main-module registration;
-    # the side module carries its separate behavior descriptor.
+  if(module_platform)
     if(NOT ARG_ABI_ID)
-      message(FATAL_ERROR "nekomata_add_reload_group(${name}): Emscripten groups require "
+      message(FATAL_ERROR "nekomata_add_reload_group(${name}): ${CMAKE_SYSTEM_NAME} groups require "
         "ABI_ID; entry signatures and the persistent state layout are application knowledge")
     endif()
     if(NOT ARG_ENTRIES)
-      message(FATAL_ERROR "nekomata_add_reload_group(${name}): Emscripten groups require "
+      message(FATAL_ERROR "nekomata_add_reload_group(${name}): ${CMAKE_SYSTEM_NAME} groups require "
         "ENTRIES naming the module's exported entry order")
     endif()
-    if(NOT ARG_MANIFEST_URL)
-      message(FATAL_ERROR "nekomata_add_reload_group(${name}): Emscripten groups require MANIFEST_URL naming the served manifest")
+    if(module_platform STREQUAL "wasm" AND NOT ARG_MANIFEST_URL)
+      message(FATAL_ERROR "nekomata_add_reload_group(${name}): ${CMAKE_SYSTEM_NAME} groups require MANIFEST_URL naming the served manifest")
     endif()
     if(ARG_OFFER_ROOT)
       set(offer_root "${ARG_OFFER_ROOT}")
     else()
-      set(offer_root "${CMAKE_BINARY_DIR}/nekomata-wasm/${name}")
+      set(offer_root "${CMAKE_BINARY_DIR}/nekomata-${module_platform}/${name}")
     endif()
 
-    # Pinned dialect shared by the browser fixtures and the demo; this is
-    # the group's build information, and changing it changes reload
-    # semantics. Side modules build in two steps: the compile step needs
-    # `-sSIDE_MODULE=2` to mark side-module semantics, otherwise the link
-    # step internalizes every symbol and dlopen finds no descriptor. The
-    # explicit `-fPIC` overrides the units' native no-pic hot dialect by
-    # command-line order; side modules relocate at instantiation. Hide
-    # behavior symbols so later generations cannot bind to older modules'
-    # identically named functions. The descriptor export is explicitly public.
-    # The link disables stack-overflow checks: their instrumentation imports
-    # a handler, and needs stack limits, that only a main module linked with
-    # assertions provides, so any release page would trap on the first call.
-    set(wasm_compile_flags -std=c++20 -O0 -g -Wall -Wextra -Werror -fno-exceptions -fno-rtti
-      -sSIDE_MODULE=2 -fPIC -fvisibility=hidden)
-    set(wasm_link_flags -std=c++20 -O0 -g -Wall -Wextra -Werror -fno-exceptions -fno-rtti
-      -sSTACK_OVERFLOW_CHECK=0 -sSIDE_MODULE=1)
+    if(module_platform STREQUAL "wasm")
+      # SIDE_MODULE is also needed at compile time to retain the descriptor.
+      # Release main modules do not provide the stack-overflow handler.
+      set(module_compile_flags -std=c++20 -O0 -g -Wall -Wextra -Werror -fno-exceptions -fno-rtti
+        -sSIDE_MODULE=2 -fPIC -fvisibility=hidden)
+      set(wasm_link_flags -std=c++20 -O0 -g -Wall -Wextra -Werror -fno-exceptions -fno-rtti
+        -sSTACK_OVERFLOW_CHECK=0 -sSIDE_MODULE=1)
+      set(manifest_location "${ARG_MANIFEST_URL}")
+    else()
+      set(module_compile_flags -fvisibility=hidden)
+      set(manifest_location "${ARG_MANIFEST_PATH}")
+    endif()
 
-    set(wasm_objects "")
-    set(wasm_depends "")
-    foreach(unit IN LISTS member_units)
-      target_compile_options(${unit} PRIVATE ${wasm_compile_flags})
-      # Side modules relocate at instantiation: the units must compile as
-      # position-independent code.
-      set_property(TARGET ${unit} PROPERTY POSITION_INDEPENDENT_CODE ON)
-      list(APPEND wasm_objects "$<TARGET_OBJECTS:${unit}>")
-      list(APPEND wasm_depends "${unit}")
-    endforeach()
+    if(module_platform STREQUAL "wasm")
+      set(wasm_objects "")
+      set(wasm_depends "")
+      foreach(unit IN LISTS member_units)
+        target_compile_options(${unit} PRIVATE ${module_compile_flags})
+        # Side modules relocate at instantiation: the units must compile as
+        # position-independent code.
+        set_property(TARGET ${unit} PROPERTY POSITION_INDEPENDENT_CODE ON)
+        list(APPEND wasm_objects "$<TARGET_OBJECTS:${unit}>")
+        list(APPEND wasm_depends "${unit}")
+      endforeach()
+    endif()
 
-    set(wasm_dir "${CMAKE_BINARY_DIR}/nekomata-wasm/${name}")
+    set(module_dir "${CMAKE_BINARY_DIR}/nekomata-${module_platform}/${name}")
     _nekomata_cpp_string(cpp_group "${group_id}")
-    _nekomata_cpp_string(cpp_url "${ARG_MANIFEST_URL}")
+    _nekomata_cpp_string(cpp_url "${manifest_location}")
     _nekomata_cpp_string(cpp_abi "${ARG_ABI_ID}")
     set(cpp_entries "")
     foreach(entry IN LISTS ARG_ENTRIES)
@@ -236,14 +249,15 @@ function(nekomata_add_reload_group name)
       set(cpp_plt_include "")
     endif()
 
-    set(registration_tu "${wasm_dir}/registration.cpp")
+    set(registration_tu "${module_dir}/registration.cpp")
     file(GENERATE OUTPUT "${registration_tu}" CONTENT
 "// Generated by the build adapter; application code does not register groups.
 #include <neko/detail/wasm_registration.hpp>
 ${cpp_plt_include}
 namespace {
 constexpr std::string_view entries[] = { ${cpp_entries} };
-constinit neko::wasm::detail::group_record record{${cpp_group}, ${cpp_url}, ${cpp_abi}, entries};
+constexpr neko::wasm::detail::group_record initial_record{${cpp_group}, ${cpp_url}, ${cpp_abi}, entries};
+neko::wasm::detail::group_record record = initial_record;
 // Register before ordinary application global constructors can create a session.
 __attribute__((constructor(101))) void install_registration() {
   neko::wasm::detail::register_group(record);
@@ -287,7 +301,7 @@ __attribute__((constructor(101))) void install_registration() {
         string(APPEND cpp_export_entries
           "{${cpp_entry}, reinterpret_cast<neko::wasm::module_function>(&${cpp_symbol})},\n")
       endforeach()
-      set(descriptor_tu "${wasm_dir}/descriptor.cpp")
+      set(descriptor_tu "${module_dir}/descriptor.cpp")
       file(GENERATE OUTPUT "${descriptor_tu}" CONTENT
 "// Generated by the build adapter; application code only defines functions.
 #include <neko/detail/wasm_module_descriptor.hpp>
@@ -299,52 +313,65 @@ const neko::wasm::module_descriptor descriptor{
     ${cpp_abi}, ${export_entry_count}, entries};
 }
 extern \"C\" __attribute__((visibility(\"default\")))
-const neko::wasm::module_header* neko_wasm_descriptor() {
+const neko::wasm::module_header* neko_${module_platform}_descriptor() {
   return &descriptor.header;
 }
 ")
       add_library(${name}_neko_descriptor OBJECT "${descriptor_tu}")
       target_link_libraries(${name}_neko_descriptor PRIVATE nekomata::neko)
-      target_compile_options(${name}_neko_descriptor PRIVATE ${wasm_compile_flags})
+      target_compile_options(${name}_neko_descriptor PRIVATE ${module_compile_flags})
       set_property(TARGET ${name}_neko_descriptor PROPERTY POSITION_INDEPENDENT_CODE ON)
-      list(APPEND wasm_objects "$<TARGET_OBJECTS:${name}_neko_descriptor>")
-      list(APPEND wasm_depends "${name}_neko_descriptor")
+      if(module_platform STREQUAL "android")
+        target_link_libraries(${name}_neko_descriptor PRIVATE ${member_units})
+      else()
+        list(APPEND wasm_objects "$<TARGET_OBJECTS:${name}_neko_descriptor>")
+        list(APPEND wasm_depends "${name}_neko_descriptor")
+      endif()
     endif()
 
-    set(wasm_module "${wasm_dir}/module.wasm")
-    add_custom_command(
-      OUTPUT "${wasm_module}"
-      COMMAND "${CMAKE_CXX_COMPILER}" ${wasm_link_flags} ${wasm_objects} -o "${wasm_module}"
-      DEPENDS ${wasm_objects} ${wasm_depends}
-      VERBATIM)
-    add_custom_target(${name}_module DEPENDS "${wasm_module}")
+    if(module_platform STREQUAL "android")
+      add_library(${name}_module MODULE)
+      target_link_libraries(${name}_module PRIVATE ${member_units})
+      if(ARG_EXPORT_HEADER)
+        target_sources(${name}_module PRIVATE $<TARGET_OBJECTS:${name}_neko_descriptor>)
+      endif()
+      set(module_file "$<TARGET_FILE:${name}_module>")
+    else()
+      set(module_file "${module_dir}/module.wasm")
+      add_custom_command(
+        OUTPUT "${module_file}"
+        COMMAND "${CMAKE_CXX_COMPILER}" ${wasm_link_flags} ${wasm_objects} -o "${module_file}"
+        DEPENDS ${wasm_objects} ${wasm_depends}
+        VERBATIM)
+      add_custom_target(${name}_module DEPENDS "${module_file}")
+    endif()
 
-    set(wasm_request "${wasm_dir}/publish_$<CONFIG>.request")
-    string(CONCAT wasm_request_content
+    set(module_request "${module_dir}/publish_$<CONFIG>.request")
+    string(CONCAT module_request_content
       "nekomata-publisher-request/1\n"
       "--root\n${offer_root}\n"
       "--key\n${publication_key}\n"
       "--group\n${group_id}\n"
       "--abi\n${ARG_ABI_ID}\n"
-      "--module\n${wasm_module}\n")
+      "--module\n${module_file}\n")
     foreach(entry IN LISTS ARG_ENTRIES)
       if(entry MATCHES "[\r\n]")
         message(FATAL_ERROR "nekomata_add_reload_group(${name}): entry names must not contain "
           "newlines")
       endif()
-      string(APPEND wasm_request_content "--entry\n${entry}\n")
+      string(APPEND module_request_content "--entry\n${entry}\n")
     endforeach()
-    file(GENERATE OUTPUT "${wasm_request}" CONTENT "${wasm_request_content}")
+    file(GENERATE OUTPUT "${module_request}" CONTENT "${module_request_content}")
 
-    set(wasm_stamp "${wasm_dir}/$<CONFIG>.reload.stamp")
+    set(module_stamp "${module_dir}/$<CONFIG>.reload.stamp")
     add_custom_command(
-      OUTPUT "${wasm_stamp}"
-      COMMAND ${neko_publisher_executable} wasm --request "${wasm_request}"
-      COMMAND "${CMAKE_COMMAND}" -E make_directory "${wasm_dir}"
-      COMMAND "${CMAKE_COMMAND}" -E touch "${wasm_stamp}"
-      DEPENDS ${neko_publisher_executable} "${wasm_request}" "${wasm_module}"
+      OUTPUT "${module_stamp}"
+      COMMAND ${neko_publisher_executable} ${module_platform} --request "${module_request}"
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${module_dir}"
+      COMMAND "${CMAKE_COMMAND}" -E touch "${module_stamp}"
+      DEPENDS ${neko_publisher_executable} "${module_request}" "${module_file}"
       VERBATIM)
-    add_custom_target(${name}_reload DEPENDS "${wasm_stamp}")
+    add_custom_target(${name}_reload DEPENDS "${module_stamp}")
     # The target-level edge makes the Unix Makefiles generator rebuild the
     # objects at all, mirroring the native publication wiring.
     add_dependencies(${name}_reload ${name}_module)

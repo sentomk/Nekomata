@@ -38,7 +38,11 @@ target_include_directories(neko_runtime
     $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
     $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/generated>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
-target_compile_features(neko_runtime PUBLIC cxx_std_20)
+if(ANDROID AND CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
+  target_compile_features(neko_runtime PUBLIC cxx_std_17 PRIVATE cxx_std_20)
+else()
+  target_compile_features(neko_runtime PUBLIC cxx_std_20)
+endif()
 nekomata_apply_warnings(neko_runtime)
 nekomata_apply_sanitizers(neko_runtime)
 nekomata_apply_clang_tidy(neko_runtime)
