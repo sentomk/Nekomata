@@ -31,7 +31,9 @@ struct publish_result {
   std::string generation_id;
 };
 
-enum class module_platform : std::uint8_t { wasm, android };
+/// `android_interpose` publishes a generation whose entries the consumer
+/// discovers; its identity is the host library's build ID instead of an ABI.
+enum class module_platform : std::uint8_t { wasm, android, android_interpose };
 
 /// One side module published with its polled manifest.
 struct module_publish_request {
@@ -42,6 +44,10 @@ struct module_publish_request {
   std::filesystem::path module_file;
   std::vector<std::string> entries; ///< ordered entry membership the offer names
   module_platform platform = module_platform::wasm;
+  /// `android_interpose` only: the exact host library the module was linked
+  /// against. Its build ID becomes the offer's `abi_id`; `abi_id` and
+  /// `entries` must be empty.
+  std::filesystem::path host_library;
 };
 
 /// Publishes one complete, immutable generation under

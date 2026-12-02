@@ -26,7 +26,11 @@ int usage() {
             << "   or: neko_publisher --root DIR --key KEY --group ID --compat ID --abi ID"
             << " [--changed INPUT]... --member KEY SOURCE-IDENTITY BUILD-INFORMATION..."
             << " --objects OBJECT...\n"
-            << "   or: neko_publisher descriptor [arguments]\n";
+            << "   or: neko_publisher descriptor [arguments]\n"
+            << "   or: neko_publisher wasm|android --root DIR --key KEY --group ID --abi ID"
+            << " --module FILE --entry NAME...\n"
+            << "   or: neko_publisher android-interpose --root DIR --key KEY --group ID"
+            << " --host LIBRARY --module FILE\n";
   return 2;
 }
 
@@ -224,6 +228,8 @@ int run_module(int argc, char** argv) {
   neko::detail::module_publish_request request;
   if (std::string_view{argv[1]} == "android") {
     request.platform = neko::detail::module_platform::android;
+  } else if (std::string_view{argv[1]} == "android-interpose") {
+    request.platform = neko::detail::module_platform::android_interpose;
   }
   for (int i = 2; i < argc; ++i) {
     const std::string flag = argv[i];
@@ -263,6 +269,12 @@ int run_module(int argc, char** argv) {
         return usage();
       }
       request.module_file = v;
+    } else if (flag == "--host") {
+      const auto v = value();
+      if (v == nullptr) {
+        return usage();
+      }
+      request.host_library = v;
     } else if (flag == "--entry") {
       const auto v = value();
       if (v == nullptr) {
@@ -288,7 +300,8 @@ int main(int argc, char** argv) {
   if (argc > 1 && std::string{argv[1]} == "descriptor") {
     return run_descriptor(argc, argv);
   }
-  if (argc > 1 && (std::string_view{argv[1]} == "wasm" || std::string_view{argv[1]} == "android")) {
+  if (argc > 1 && (std::string_view{argv[1]} == "wasm" || std::string_view{argv[1]} == "android" ||
+                   std::string_view{argv[1]} == "android-interpose")) {
     return run_module(argc, argv);
   }
 

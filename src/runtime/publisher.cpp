@@ -4,10 +4,13 @@
 #include <base/lock.hpp>
 #include <base/sha256.hpp>
 #include <protocol/generation_offer.hpp>
+#include <protocol/host_identity.hpp>
 #include <protocol/wasm_offer.hpp>
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -155,14 +158,44 @@ publish_result publish_generation(const publish_request& request) {
   return {offer.sequence, offer.generation_id};
 }
 
+namespace {
+
+// The identity an interpose offer names: the host's GNU build ID.
+std::string read_host_identity(const std::filesystem::path& host_library) {
+  const auto bytes = read_file_if_present(host_library);
+  if (!bytes) {
+    throw std::runtime_error("cannot read host library '" + host_library.generic_string() + "'");
+  }
+  const std::span image{reinterpret_cast<const std::uint8_t*>(bytes->data()), bytes->size()};
+  try {
+    return format_host_identity(read_elf_build_id(image));
+  } catch (const std::runtime_error& error) {
+    throw std::runtime_error("'" + host_library.generic_string() + "': " + error.what());
+  }
+}
+
+} // namespace
+
 publish_result publish_module_offer(const module_publish_request& request) {
-  const char* platform = request.platform == module_platform::android ? "android" : "wasm";
+  const bool interpose = request.platform == module_platform::android_interpose;
+  const bool android = request.platform != module_platform::wasm;
+  const char* platform = interpose ? "android interpose" : android ? "android" : "wasm";
   if (request.offer_root.empty() || request.publication_key.empty() || request.group_id.empty() ||
-      request.abi_id.empty() || request.module_file.empty() || request.entries.empty()) {
+      request.module_file.empty()) {
     throw std::runtime_error(std::string{platform} +
                              " publish request needs an offer root, publication key, group "
-                             "and ABI identities, a module, and at least one entry");
+                             "identity and a module");
   }
+  if (interpose &&
+      (request.host_library.empty() || !request.abi_id.empty() || !request.entries.empty())) {
+    throw std::runtime_error("android interpose publish request needs a host library and "
+                             "takes no ABI identity or entries");
+  }
+  if (!interpose && (request.abi_id.empty() || request.entries.empty())) {
+    throw std::runtime_error(std::string{platform} +
+                             " publish request needs an ABI identity and at least one entry");
+  }
+  const std::string abi_id = interpose ? read_host_identity(request.host_library) : request.abi_id;
 
   const auto modules = request.offer_root / "modules";
   std::filesystem::create_directories(modules);
@@ -170,8 +203,9 @@ publish_result publish_module_offer(const module_publish_request& request) {
   // allocation and the manifest replacement when processes race anyway.
   const file_lock lock(request.offer_root / ".publish.lock");
 
-  const bool android = request.platform == module_platform::android;
-  const std::string_view format = android ? android_offer_format_name : wasm_offer_format_name;
+  const std::string_view format = interpose ? android_interpose_offer_format_name
+                                  : android ? android_offer_format_name
+                                            : wasm_offer_format_name;
   const char* extension = android ? ".so" : ".wasm";
   const auto sequence = next_module_sequence(modules, extension);
 
@@ -182,7 +216,7 @@ publish_result publish_module_offer(const module_publish_request& request) {
   }
   const auto module_digest = sha256_hex(*module_bytes);
 
-  std::string identity_input = request.abi_id + "\n" + module_digest + "\n";
+  std::string identity_input = abi_id + "\n" + module_digest + "\n";
   for (const auto& entry : request.entries) {
     identity_input += entry;
     identity_input += '\n';
@@ -191,13 +225,13 @@ publish_result publish_module_offer(const module_publish_request& request) {
   wasm_offer offer;
   offer.group_id = request.group_id;
   offer.sequence = sequence;
-  offer.abi_id = request.abi_id;
+  offer.abi_id = abi_id;
   offer.entries = request.entries;
   offer.generation_id = "g-" + sha256_hex(identity_input).substr(0, 16);
   offer.artifact_path =
       "modules/" + std::to_string(sequence) + "-" + offer.generation_id + extension;
   offer.sha256 = module_digest;
-  validate_wasm_offer(offer, std::string{platform} + " publish request");
+  validate_wasm_offer(offer, std::string{platform} + " publish request", format);
 
   const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
   const auto staged_module = modules / (".staging-" + std::to_string(nonce) + extension);

@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -216,3 +217,101 @@ TEST_CASE("the stream lock serializes separate processes") {
 }
 
 #endif
+
+namespace {
+
+// A minimal little-endian ELF64 file whose only PT_NOTE holds a GNU build ID.
+std::string elf_with_build_id(const std::vector<std::uint8_t>& id) {
+  std::string image(64 + 56, '\0');
+  const auto put = [&image](std::size_t offset, std::uint64_t value, std::size_t size) {
+    for (std::size_t i = 0; i < size; ++i) {
+      image[offset + i] = static_cast<char>(value >> (8 * i));
+    }
+  };
+  image[0] = 0x7f;
+  image.replace(1, 3, "ELF");
+  image[4] = 2;
+  image[5] = 1;
+  put(32, 64, 8);
+  put(54, 56, 2);
+  put(56, 1, 2);
+  put(64, 4, 4);
+  put(64 + 8, image.size(), 8);
+  put(64 + 48, 4, 8);
+  std::string notes(16 + ((id.size() + 3) / 4 * 4), '\0');
+  notes[0] = 4;
+  notes[4] = static_cast<char>(id.size());
+  notes[8] = 3;
+  notes.replace(12, 4, std::string_view{"GNU\0", 4});
+  std::copy(id.begin(), id.end(), notes.begin() + 16);
+  put(64 + 32, notes.size(), 8);
+  return image + notes;
+}
+
+std::string read_text(const std::filesystem::path& path) {
+  std::ifstream input(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+}
+
+} // namespace
+
+TEST_CASE("interpose offers name the host build ID and no entries") {
+  temporary_directory directory;
+  const auto& root = directory.path();
+  write_object(root / "in/liblynx.so", elf_with_build_id({0x12, 0x34, 0xab}));
+  write_object(root / "in/gen.so", "module-bytes");
+
+  neko::detail::module_publish_request request;
+  request.platform = neko::detail::module_platform::android_interpose;
+  request.offer_root = root / "offers";
+  request.publication_key = "recorder";
+  request.group_id = "recorder";
+  request.module_file = root / "in/gen.so";
+  request.host_library = root / "in/liblynx.so";
+  const auto first = neko::detail::publish_module_offer(request);
+  CHECK(first.sequence == 1);
+
+  const auto offer = read_text(root / "offers/latest");
+  CHECK(offer.rfind("nekomata-android-interpose/1\n", 0) == 0);
+  CHECK(offer.find("abi_id \"build-id:1234ab\"\n") != std::string::npos);
+  CHECK(offer.find("entry ") == std::string::npos);
+  CHECK(std::filesystem::exists(root / "offers/modules" / ("1-" + first.generation_id + ".so")));
+
+  // A different host build is a different generation identity.
+  write_object(root / "in/liblynx.so", elf_with_build_id({0x12, 0x34, 0xac}));
+  const auto second = neko::detail::publish_module_offer(request);
+  CHECK(second.sequence == 2);
+  CHECK(second.generation_id != first.generation_id);
+}
+
+TEST_CASE("interpose publish requests need a host build ID and take no ABI or entries") {
+  temporary_directory directory;
+  const auto& root = directory.path();
+  write_object(root / "in/gen.so", "module-bytes");
+  write_object(root / "in/host.so", "not an elf file");
+
+  neko::detail::module_publish_request request;
+  request.platform = neko::detail::module_platform::android_interpose;
+  request.offer_root = root / "offers";
+  request.publication_key = "recorder";
+  request.group_id = "recorder";
+  request.module_file = root / "in/gen.so";
+  CHECK_THROWS_AS(static_cast<void>(neko::detail::publish_module_offer(request)),
+                  std::runtime_error);
+
+  request.host_library = root / "in/host.so";
+  CHECK_THROWS_WITH_AS(
+      static_cast<void>(neko::detail::publish_module_offer(request)),
+      ("'" + (root / "in/host.so").generic_string() + "': host library is not an ELF file").c_str(),
+      std::runtime_error);
+
+  write_object(root / "in/host.so", elf_with_build_id({1}));
+  request.entries = {"tick"};
+  CHECK_THROWS_AS(static_cast<void>(neko::detail::publish_module_offer(request)),
+                  std::runtime_error);
+  request.entries.clear();
+  request.abi_id = "counter-v1";
+  CHECK_THROWS_AS(static_cast<void>(neko::detail::publish_module_offer(request)),
+                  std::runtime_error);
+  CHECK_FALSE(std::filesystem::exists(root / "offers/latest"));
+}
