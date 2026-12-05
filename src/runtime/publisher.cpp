@@ -1,5 +1,7 @@
 #include "publisher.hpp"
 
+#include "interpose_preview.hpp"
+
 #include <base/file.hpp>
 #include <base/lock.hpp>
 #include <base/sha256.hpp>
@@ -161,12 +163,16 @@ publish_result publish_generation(const publish_request& request) {
 namespace {
 
 // The identity an interpose offer names: the host's GNU build ID.
-std::string read_host_identity(const std::filesystem::path& host_library) {
+std::string checked_host_identity(const module_publish_request& request, std::string_view module) {
+  const auto& host_library = request.host_library;
   const auto bytes = read_file_if_present(host_library);
   if (!bytes) {
     throw std::runtime_error("cannot read host library '" + host_library.generic_string() + "'");
   }
   const std::span image{reinterpret_cast<const std::uint8_t*>(bytes->data()), bytes->size()};
+  if (request.expected_redirects) {
+    preview_interpose(*bytes, module).require_exact(*request.expected_redirects);
+  }
   try {
     return format_host_identity(read_elf_build_id(image));
   } catch (const std::runtime_error& error) {
@@ -195,7 +201,15 @@ publish_result publish_module_offer(const module_publish_request& request) {
     throw std::runtime_error(std::string{platform} +
                              " publish request needs an ABI identity and at least one entry");
   }
-  const std::string abi_id = interpose ? read_host_identity(request.host_library) : request.abi_id;
+  if (!interpose && request.expected_redirects) {
+    throw std::runtime_error("expected redirects only apply to android interpose");
+  }
+  const auto module_bytes = read_file_if_present(request.module_file);
+  if (!module_bytes) {
+    throw std::runtime_error(std::string{"cannot read "} + platform + " module '" +
+                             request.module_file.generic_string() + "'");
+  }
+  const auto abi_id = interpose ? checked_host_identity(request, *module_bytes) : request.abi_id;
 
   const auto modules = request.offer_root / "modules";
   std::filesystem::create_directories(modules);
@@ -209,11 +223,6 @@ publish_result publish_module_offer(const module_publish_request& request) {
   const char* extension = android ? ".so" : ".wasm";
   const auto sequence = next_module_sequence(modules, extension);
 
-  const auto module_bytes = read_file_if_present(request.module_file);
-  if (!module_bytes) {
-    throw std::runtime_error(std::string{"cannot read "} + platform + " module '" +
-                             request.module_file.generic_string() + "'");
-  }
   const auto module_digest = sha256_hex(*module_bytes);
 
   std::string identity_input = abi_id + "\n" + module_digest + "\n";

@@ -69,6 +69,14 @@ for generation in 0 1 2; do
     host_digest=$(cmake -E sha256sum "$build/interpose/libinterpose_host.so")
     continue
   fi
+  if [[ $generation == 1 ]]; then
+    before=$(if [[ -f "$stream/latest" ]]; then cmake -E sha256sum "$stream/latest"; fi)
+    cmake --build "$build/interpose" --target hot_preview > "$build/interpose/preview.txt"
+    grep -Fxq 'Matched symbols: 9' "$build/interpose/preview.txt"
+    grep -Fq '_ZN3hot6squareC1Ei' "$build/interpose/preview.txt"
+    after=$(if [[ -f "$stream/latest" ]]; then cmake -E sha256sum "$stream/latest"; fi)
+    [[ "$after" == "$before" ]]
+  fi
   cmake --build "$build/interpose" --target hot_reload
   [[ $(cmake -E sha256sum "$build/interpose/libinterpose_host.so") == "$host_digest" ]]
   grep -Fqx 'nekomata-android-interpose/1' "$stream/latest"

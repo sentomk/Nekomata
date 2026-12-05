@@ -2,6 +2,8 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -48,6 +50,8 @@ struct module_publish_request {
   /// against. Its build ID becomes the offer's `abi_id`; `abi_id` and
   /// `entries` must be empty.
   std::filesystem::path host_library;
+  /// Build-time assertion only; an engaged empty set expects no matches.
+  std::optional<std::set<std::string>> expected_redirects;
 };
 
 /// Publishes one complete, immutable generation under

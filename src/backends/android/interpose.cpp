@@ -3,6 +3,7 @@
 #include "entry_patch.hpp"
 
 #include <protocol/host_identity.hpp>
+#include <protocol/interpose_symbol.hpp>
 
 #include <dlfcn.h>
 #include <elf.h>
@@ -389,8 +390,8 @@ std::unique_ptr<wasm::entry_redirector> prepare_interpose(const interpose_host& 
   std::size_t new_functions = 0;
   for (const auto& symbol : view.symbols) {
     const char* name = view.name(symbol);
-    if (ELF64_ST_TYPE(symbol.st_info) != STT_FUNC || symbol.st_shndx == SHN_UNDEF ||
-        ELF64_ST_BIND(symbol.st_info) != STB_GLOBAL || name == nullptr) {
+    if (!::neko::detail::is_interpose_candidate(symbol.st_info, symbol.st_shndx) ||
+        name == nullptr) {
       continue;
     }
     void* entry = host.find(name);
