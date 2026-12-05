@@ -162,6 +162,13 @@ session.watch();
 (void)session.update();
 ```
 
+If an entry write fails, `update()` reports a `commit_failed` rejection only
+when all modified entry bytes and RX page permissions have been restored.
+The previous generation stays active and a later offer can be applied.
+If rollback itself fails, the session throws instead: keep callers quiescent
+and restart the process. Catching the exception or creating another session
+cannot repair an indeterminate set of live entries.
+
 The host must export its symbols with default visibility (inline functions
 included) and keep a GNU build ID; generations must keep default visibility
 and must not be linked with `-Bsymbolic`. Each redirected host entry takes a

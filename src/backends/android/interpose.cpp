@@ -1,6 +1,6 @@
 #include "interpose.hpp"
 
-#include "entry_patch.hpp"
+#include "entry_transaction.hpp"
 
 #include <protocol/host_identity.hpp>
 #include <protocol/interpose_symbol.hpp>
@@ -21,8 +21,6 @@
 namespace neko::android {
 namespace {
 
-constexpr std::size_t entry_bytes = entry_patch_words * sizeof(std::uint32_t);
-
 std::uintptr_t page_of(std::uintptr_t address) {
   return address & ~(static_cast<std::uintptr_t>(getpagesize()) - 1);
 }
@@ -34,61 +32,37 @@ std::uintptr_t image_base(const void* address) {
              : 0;
 }
 
-// Rewrites `entry_bytes` of code. RWX is tried first; where it is refused the
-// page is briefly writable and not executable, which is safe only because the
-// caller has quiesced every thread that could run reloadable code.
-bool write_code(std::uintptr_t address, const std::uint32_t (&code)[4]) noexcept {
-  const std::uintptr_t page = page_of(address);
-  const std::size_t length = page_of(address + entry_bytes - 1) - page + getpagesize();
-  auto* target = reinterpret_cast<void*>(page);
-  if (mprotect(target, length, PROT_READ | PROT_WRITE | PROT_EXEC) != 0 &&
-      mprotect(target, length, PROT_READ | PROT_WRITE) != 0) {
-    return false;
+struct text_pages {
+  bool make_writable(void* page) const noexcept {
+    // The caller keeps reloadable code quiescent, including while a page
+    // is writable but not executable on devices that deny RWX.
+    return mprotect(page, getpagesize(), PROT_READ | PROT_WRITE | PROT_EXEC) == 0 ||
+           mprotect(page, getpagesize(), PROT_READ | PROT_WRITE) == 0;
   }
-  std::memcpy(reinterpret_cast<void*>(address), code, entry_bytes);
-  const bool restored = mprotect(target, length, PROT_READ | PROT_EXEC) == 0;
-  __builtin___clear_cache(reinterpret_cast<char*>(address),
-                          reinterpret_cast<char*>(address + entry_bytes));
-  return restored;
-}
+  bool restore_rx(void* page) const noexcept {
+    return mprotect(page, getpagesize(), PROT_READ | PROT_EXEC) == 0;
+  }
+  void flush(std::byte* address, std::size_t length) const noexcept {
+    __builtin___clear_cache(reinterpret_cast<char*>(address),
+                            reinterpret_cast<char*>(address + length));
+  }
+};
 
 class redirector final : public wasm::entry_redirector {
 public:
-  struct patch {
-    std::uintptr_t entry;
-    std::uint32_t code[4];
-    std::uint32_t before[4];
-  };
-
-  redirector(std::vector<patch> patches, std::size_t new_functions, std::size_t rebound)
+  redirector(entry_transaction patches, std::size_t new_functions, std::size_t rebound)
       : patches_(std::move(patches)), new_functions_(new_functions), rebound_(rebound) {}
 
   wasm::redirect_commit commit() noexcept override {
-    std::size_t written = 0;
-    for (; written < patches_.size(); ++written) {
-      auto& next = patches_[written];
-      std::memcpy(next.before, reinterpret_cast<const void*>(next.entry), entry_bytes);
-      if (!write_code(next.entry, next.code)) {
-        break;
-      }
-    }
-    if (written == patches_.size()) {
-      return wasm::redirect_commit::committed;
-    }
-    // Restore what this commit wrote, newest first, including the partially
-    // written entry whose `before` bytes were captured.
-    bool restored = true;
-    for (std::size_t i = written + 1; i-- > 0;) {
-      restored = write_code(patches_[i].entry, patches_[i].before) && restored;
-    }
-    return restored ? wasm::redirect_commit::rolled_back : wasm::redirect_commit::rollback_failed;
+    text_pages pages;
+    return patches_.commit(pages);
   }
-  std::size_t redirected_count() const noexcept override { return patches_.size(); }
+  std::size_t redirected_count() const noexcept override { return patches_.entry_count(); }
   std::size_t new_function_count() const noexcept override { return new_functions_; }
   std::size_t rebound_data_count() const noexcept override { return rebound_; }
 
 private:
-  std::vector<patch> patches_;
+  entry_transaction patches_;
   std::size_t new_functions_;
   std::size_t rebound_;
 };
@@ -386,7 +360,7 @@ std::unique_ptr<wasm::entry_redirector> prepare_interpose(const interpose_host& 
   // Weak definitions are inline functions and template instances copied
   // from headers; the host keeps its own. Every strong function the host
   // also defines becomes an entry.
-  std::vector<redirector::patch> patches;
+  entry_transaction patches{static_cast<std::size_t>(getpagesize())};
   std::size_t new_functions = 0;
   for (const auto& symbol : view.symbols) {
     const char* name = view.name(symbol);
@@ -423,10 +397,9 @@ std::unique_ptr<wasm::entry_redirector> prepare_interpose(const interpose_host& 
       return nullptr;
     }
     const std::uintptr_t target = base + symbol.st_value;
-    patches.push_back({reinterpret_cast<std::uintptr_t>(entry),
-                       {aarch64_ldr_x16_literal, aarch64_br_x16, static_cast<std::uint32_t>(target),
-                        static_cast<std::uint32_t>(target >> 32)},
-                       {}});
+    patches.add(reinterpret_cast<std::uintptr_t>(entry),
+                {aarch64_ldr_x16_literal, aarch64_br_x16, static_cast<std::uint32_t>(target),
+                 static_cast<std::uint32_t>(target >> 32)});
   }
   return std::make_unique<redirector>(std::move(patches), new_functions, rebound);
 }

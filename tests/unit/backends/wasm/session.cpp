@@ -1359,7 +1359,6 @@ TEST_CASE("a failed interpose rollback is fatal") {
   scripted_fetcher fetcher;
   manual_scheduler scheduler;
   session_redirector redirector;
-  redirector.outcome = redirect_commit::rollback_failed;
   managed_session session{loader,
                           fetcher,
                           scheduler,
@@ -1368,8 +1367,25 @@ TEST_CASE("a failed interpose rollback is fatal") {
   session.watch();
   poll(scheduler, fetcher, interpose_offer_text(1, "gen-1"));
   loader.finish(std::make_unique<session_redirect_image>(redirector));
-  REQUIRE_THROWS_WITH_AS(
-      static_cast<void>(session.update()),
-      "reload_session: group 'game' could not restore live entries after a failed write",
-      std::runtime_error);
+  REQUIRE(session.update().any_applied());
+  REQUIRE(session.current("game") != nullptr);
+  poll(scheduler, fetcher, interpose_offer_text(2, "gen-2"));
+  redirector.outcome = redirect_commit::rollback_failed;
+  loader.finish(std::make_unique<session_redirect_image>(redirector));
+  constexpr auto fatal =
+      "reload_session: group 'game' could not restore live entries after a failed write";
+  REQUIRE_THROWS_WITH_AS(static_cast<void>(session.update()), fatal, std::runtime_error);
+
+  // Catching the error or pausing/resuming must not revive a damaged session.
+  redirector.outcome = redirect_commit::committed;
+  CHECK_THROWS_WITH_AS(static_cast<void>(session.update()), fatal, std::runtime_error);
+  CHECK_THROWS_WITH_AS(static_cast<void>(session.snapshot()), fatal, std::runtime_error);
+  CHECK_THROWS_WITH_AS(static_cast<void>(session.current("game")), fatal, std::runtime_error);
+  CHECK_THROWS_WITH_AS(session.watch(), fatal, std::runtime_error);
+  CHECK_THROWS_WITH_AS(session.watch("game"), fatal, std::runtime_error);
+  CHECK_THROWS_WITH_AS(session.unwatch(), fatal, std::runtime_error);
+  CHECK_THROWS_WITH_AS(session.unwatch("game"), fatal, std::runtime_error);
+  const auto before = fetcher.fetches;
+  scheduler.tick();
+  CHECK(fetcher.fetches == before);
 }

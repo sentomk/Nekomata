@@ -17,3 +17,5 @@ target_link_libraries(interpose_host PRIVATE hot)
 
 add_executable(android_interpose main.cpp)
 target_link_libraries(android_interpose PRIVATE nekomata::neko interpose_host)
+# Fault injection is confined to the fixture executable, never the package.
+target_link_options(android_interpose PRIVATE "-Wl,--wrap=mprotect")

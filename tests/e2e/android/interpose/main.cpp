@@ -5,8 +5,12 @@
 
 #include <neko/neko.hpp>
 
+#include <sys/mman.h>
+
 #include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <cinttypes>
 #include <condition_variable>
 #include <cstdio>
 #include <filesystem>
@@ -16,9 +20,43 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 
 namespace {
+// The observer may also change page protections. Only fail an RX transition
+// on the calling thread, after it has copied the replacement bytes.
+thread_local std::size_t rx_until_failure = 0;
+thread_local void* failed_page = nullptr;
+} // namespace
+
+extern "C" int __real_mprotect(void*, std::size_t, int);
+extern "C" int __wrap_mprotect(void* address, std::size_t length, int protection) {
+  if (protection == (PROT_READ | PROT_EXEC) && rx_until_failure != 0 && --rx_until_failure == 0) {
+    failed_page = address;
+    errno = EACCES;
+    return -1;
+  }
+  return __real_mprotect(address, length, protection);
+}
+
+namespace {
+
+bool is_rx(void* address) {
+  std::ifstream maps("/proc/self/maps");
+  std::string line;
+  const auto page = reinterpret_cast<std::uintptr_t>(address);
+  while (std::getline(maps, line)) {
+    std::uintptr_t begin = 0, end = 0;
+    char permissions[5]{};
+    if (std::sscanf(line.c_str(), "%" SCNxPTR "-%" SCNxPTR " %4s", &begin, &end, permissions) ==
+            3 &&
+        page >= begin && page < end) {
+      return std::string_view{permissions}.substr(0, 3) == "r-x";
+    }
+  }
+  return false;
+}
 
 void require(bool ok, const std::string& message) {
   if (!ok) {
@@ -161,10 +199,12 @@ int run(const std::filesystem::path& root) {
   session.watch();
   worker background;
 
+  std::size_t redirects = 0;
   for (int generation = 1; generation <= 2; ++generation) {
     const auto event = consume(session, background, root, generation);
     require(event.status == neko::update_status::applied, event.message);
-    require(event.redirected_function_count >= 8, "too few redirected entries");
+    redirects = event.redirected_function_count;
+    require(redirects >= 8, "too few redirected entries");
     require(event.new_function_count == 0, "unexpected new functions");
     require(event.rebound_data_count >= 3, "singleton and vtables were not bound to the host");
     check_generation(generation, counter, expected_tick, old_square, host_vtable, expected_count,
@@ -179,8 +219,24 @@ int run(const std::filesystem::path& root) {
           "a corrupt generation was not rejected for integrity");
   require(hot::generation() == 2, "a rejected generation changed live code");
 
+  const auto previous = session.snapshot().managed_groups.front().last_applied_generation;
+  rx_until_failure = redirects;
+  const auto rejected = consume(session, background, root, 5);
+  require(rejected.status == neko::update_status::rejected &&
+              rejected.code == neko::reload_error_code::commit_failed,
+          "expected a rolled-back commit");
+  require(failed_page && is_rx(failed_page), "rollback did not restore RX");
+  require(hot::generation() == 2 && hot::call_area(old_square) == 2025,
+          "rollback did not restore generation 2");
+  require(session.snapshot().managed_groups.front().last_applied_generation == previous,
+          "a rejected generation changed the reported active generation");
+  require(consume(session, background, root, 6).status == neko::update_status::applied,
+          "could not apply a good generation after rollback");
+  require(hot::generation() == 1 && hot::call_area(old_square) == 1025,
+          "recovery did not switch both functions");
+
   const auto snapshot = session.snapshot();
-  require(snapshot.applied == 2 && snapshot.rejected == 2, "wrong counters");
+  require(snapshot.applied == 3 && snapshot.rejected == 3, "wrong counters");
   session.unwatch();
   std::puts("Android arm64 interpose reload passed");
   return 0;

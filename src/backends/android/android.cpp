@@ -12,6 +12,7 @@
 #include <list>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 namespace neko::android {
 namespace {
@@ -107,6 +108,14 @@ public:
     worker_.join();
   }
 
+  void watch(std::filesystem::path path) override {
+    session_.require_usable();
+    session_driver::watch(std::move(path));
+  }
+  void watch(std::filesystem::path path, const std::filesystem::path& source) override {
+    session_.require_usable();
+    session_driver::watch(std::move(path), source);
+  }
   void watch() override {
     const std::lock_guard lock(mutex_);
     validate_slots();
@@ -130,6 +139,7 @@ public:
   update_result update() override {
     const std::unique_lock lock(mutex_, std::try_to_lock);
     if (!lock.owns_lock()) {
+      session_.require_usable();
       return {};
     }
     if (failure_) {

@@ -7,6 +7,7 @@
 
 #include <neko/session.hpp>
 
+#include <atomic>
 #include <cstddef>
 #include <memory>
 #include <string>
@@ -64,11 +65,16 @@ public:
   // behavior entries belong to the same generation.
   [[nodiscard]] std::shared_ptr<const prepared_module> current(std::string_view group_id) const;
 
+  // Also safe for the Android driver's nonblocking update path before it owns the session lock.
+  void require_usable() const;
+
 private:
   struct group;
   [[nodiscard]] group& find_group(std::string_view group_id);
   [[nodiscard]] const group& find_group(std::string_view group_id) const;
   void enable(group& value);
+  void disable_all();
+  std::atomic<const group*> failed_rollback_{nullptr};
   poll_scheduler& scheduler_;
   std::vector<std::unique_ptr<group>> groups_;
   std::size_t applied_ = 0;
