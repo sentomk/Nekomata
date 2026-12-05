@@ -1,0 +1,267 @@
+name: CI (PR)
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Classify changed files so docs/assets-only PRs skip native builds and run in ~30s.
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      code: ${{ steps.detect.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Detect changed areas
+        id: detect
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          if ! git rev-parse --verify "origin/${BASE_REF}" >/dev/null 2>&1; then
+            git fetch --no-tags origin "${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          fi
+          code_changed=false
+          changed_files="$(git diff --name-only "origin/${BASE_REF}...HEAD")"
+          while IFS= read -r file; do
+            [ -z "$file" ] && continue
+            case "$file" in
+              docs/*|assets/*|*.md|LICENSE)
+                ;;
+              *)
+                code_changed=true
+                ;;
+            esac
+          done <<< "$changed_files"
+          echo "code=${code_changed}" >> "$GITHUB_OUTPUT"
+          echo "Detected changes: code=${code_changed}"
+
+  format:
+    name: clang-format 22
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check formatting with clang-format 22
+        run: bash scripts/format.sh --check
+
+  # Representative Linux debug builds (GCC + Clang on ubuntu-24.04).
+  # Full 6-way Linux matrix (ubuntu-22.04 floor, Release, dwarf=OFF) runs post-merge on main.
+  build:
+    name: ${{ matrix.os }} / ${{ matrix.cc }} / ${{ matrix.preset }} / dwarf=${{ matrix.dwarf }}
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, cc: gcc, cxx: g++, preset: debug, dwarf: "ON" }
+          - { os: ubuntu-24.04, cc: clang, cxx: clang++, preset: debug, dwarf: "ON" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: >
+          bash scripts/configure.sh ${{ matrix.preset }}
+          -DNEKOMATA_ENABLE_DWARF_INSPECTION=${{ matrix.dwarf }}
+
+      - name: Build
+        run: bash scripts/build.sh ${{ matrix.preset }}
+
+      - name: Test
+        run: bash scripts/test.sh ${{ matrix.preset }}
+
+  sanitizers:
+    name: sanitizers / ASan + UBSan
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        env:
+          CC: clang
+          CXX: clang++
+        run: bash scripts/configure.sh asan
+
+      - name: Build
+        run: bash scripts/build.sh asan
+
+      - name: Test
+        run: bash scripts/test.sh asan
+
+  kernel-portability:
+    name: kernel-only / macOS arm64
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: bash scripts/configure.sh debug
+
+      - name: Build
+        run: bash scripts/build.sh debug
+
+      - name: Test
+        run: bash scripts/test.sh debug
+
+  tui:
+    name: tui / ${{ matrix.os }}
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: >
+          bash scripts/configure.sh debug
+          -DNEKOMATA_TUI=ON
+          -DNEKOMATA_ENABLE_DWARF_INSPECTION=OFF
+
+      - name: Build the TUI and its tests
+        run: bash scripts/build.sh debug --target neko_unit_tui_layout neko_unit_tui_monitor_input
+
+      - name: Test
+        run: bash scripts/test.sh debug -L tui
+
+  windows:
+    name: windows / kernel + pe + tui
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable the MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Configure
+        run: >
+          bash scripts/configure.sh debug
+          -DNEKOMATA_TUI=ON
+          -DNEKOMATA_ENABLE_DWARF_INSPECTION=OFF
+
+      - name: Build
+        run: bash scripts/build.sh debug
+
+      - name: Test
+        run: bash scripts/test.sh debug
+
+  android:
+    name: Android arm64 / installed consumer
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build with the Android NDK
+        run: |
+          ndk_version=27.2.12479018
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;${ndk_version}"
+          bash tests/e2e/android/build_consumer.sh "$ANDROID_HOME/ndk/${ndk_version}" build/android
+
+  wasm:
+    name: wasm / Emscripten 6.0.9 / Chrome
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout the pinned Emscripten SDK
+        uses: actions/checkout@v4
+        with:
+          repository: emscripten-core/emsdk
+          ref: 5eb0bde7585670252e8ba05e9d361627bffd08b5 # 6.0.9
+          path: .tools/emsdk
+
+      - name: Install and activate Emscripten
+        run: |
+          .tools/emsdk/emsdk install 6.0.9
+          .tools/emsdk/emsdk activate 6.0.9
+
+      - name: Build and test WASM reload lifecycle in Chrome
+        run: |
+          source .tools/emsdk/emsdk_env.sh
+          em++ --version
+          google-chrome --version
+          bash scripts/configure.sh debug \
+            -DNEKOMATA_TEST_WASM=ON \
+            -DNEKOMATA_BUILD_TOOLS=ON \
+            -DNEKOMATA_ENABLE_DWARF_INSPECTION=OFF \
+            -DNEKOMATA_WASM_BROWSER="$(command -v google-chrome)"
+          bash scripts/build.sh debug --target neko_wasm_fixtures \
+            neko_unit_backends_wasm_candidate \
+            neko_unit_backends_wasm_offer_poller \
+            neko_unit_backends_wasm_session \
+            neko_unit_backends_wasm_registration \
+            neko_unit_backends_wasm_plt \
+            neko_unit_runtime_session_driver \
+            neko_integration_session_lifecycle
+          bash scripts/test.sh debug -R '^neko\.((unit\.backends|e2e)\.wasm\.|unit\.runtime\.session_driver$|integration\.session\.lifecycle$)' \
+            -E '^neko\.e2e\.wasm\.(session_lifecycle|multi_group_session|public_factory|public_release|empty_registry)$' --no-tests=error
+          bash scripts/test.sh debug -R '^neko\.e2e\.wasm\.session_lifecycle$' --no-tests=error
+          bash scripts/test.sh debug -R '^neko\.e2e\.wasm\.multi_group_session$' --no-tests=error
+          bash scripts/test.sh debug -R '^neko\.e2e\.wasm\.public_factory$' --no-tests=error
+          bash scripts/test.sh debug -R '^neko\.e2e\.wasm\.public_release$' --no-tests=error
+          bash scripts/test.sh debug -R '^neko\.e2e\.wasm\.empty_registry$' --no-tests=error
+
+      - name: Preserve test diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-test-log
+          path: build/debug/Testing/Temporary/LastTest.log
+
+  # Single required status check referenced by branch protection on main.
+  pr-gate:
+    name: PR Gate
+    needs:
+      [changes, format, build, sanitizers, kernel-portability, tui, windows, android, wasm]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify required PR checks
+        env:
+          RESULTS_JSON: ${{ toJSON(needs) }}
+          CODE_CHANGED: ${{ needs.changes.outputs.code }}
+        run: |
+          node -e '
+            const results = JSON.parse(process.env.RESULTS_JSON);
+            const codeChanged = process.env.CODE_CHANGED === "true";
+            const mustSucceed = new Set(["changes", "format"]);
+            if (codeChanged) {
+              for (const j of ["build", "sanitizers", "kernel-portability", "tui", "windows", "android", "wasm"]) {
+                mustSucceed.add(j);
+              }
+            }
+            let ok = true;
+            for (const [job, info] of Object.entries(results)) {
+              const allowed = mustSucceed.has(job) ? ["success"] : ["success", "skipped"];
+              const pass = allowed.includes(info.result);
+              console.log(`${pass ? "PASS" : "FAIL"}  ${job}: ${info.result}`);
+              if (!pass) ok = false;
+            }
+            if (!ok) process.exit(1);
+          '

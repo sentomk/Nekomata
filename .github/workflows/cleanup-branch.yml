@@ -1,0 +1,59 @@
+name: Cleanup Merged Branch
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: write
+
+jobs:
+  cleanup:
+    if: >-
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.head.repo != null &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Delete merged head branch unless preserved
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const branch = pr.head.ref;
+            const labels = (pr.labels || []).map((l) => l.name.toLowerCase());
+            const body = pr.body || "";
+
+            if (
+              branch === "main" ||
+              branch === "gh-pages" ||
+              branch.startsWith("release/")
+            ) {
+              core.info(`Preserving protected branch: ${branch}`);
+              return;
+            }
+
+            if (labels.includes("keep-branch")) {
+              core.info(`Preserving ${branch} (PR has label "keep-branch")`);
+              return;
+            }
+
+            if (/\[keep-branch\]/i.test(body)) {
+              core.info(`Preserving ${branch} (PR body contains [keep-branch])`);
+              return;
+            }
+
+            try {
+              await github.rest.git.deleteRef({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                ref: `heads/${branch}`,
+              });
+              core.info(`Deleted merged branch: ${branch}`);
+            } catch (error) {
+              if (error.status === 404 || error.status === 422) {
+                core.info(`Branch ${branch} was already deleted.`);
+                return;
+              }
+              throw error;
+            }
