@@ -22,6 +22,11 @@ struct managed_session::group {
   std::string reported_generation;
   std::string last_applied_generation;
 
+  [[noreturn]] void throw_rollback_failure() const {
+    throw std::runtime_error("reload_session: group '" + id +
+                             "' could not restore live entries after a failed write");
+  }
+
   void disable() {
     // Invalidate queued ticks before cancelling the timer, including on resume.
     observed.reset();
@@ -56,7 +61,13 @@ managed_session::managed_session(module_loader& loader, manifest_fetcher& fetche
 }
 
 managed_session::~managed_session() {
-  unwatch();
+  disable_all();
+}
+
+void managed_session::require_usable() const {
+  if (const auto* failed = failed_rollback_.load()) {
+    failed->throw_rollback_failure();
+  }
 }
 
 void managed_session::enable(group& value) {
@@ -77,6 +88,7 @@ void managed_session::enable(group& value) {
 }
 
 void managed_session::watch() {
+  require_usable();
   if (groups_.empty()) {
     throw std::runtime_error("reload_session: no registered reload groups; nothing to watch");
   }
@@ -86,6 +98,7 @@ void managed_session::watch() {
 }
 
 const managed_session::group& managed_session::find_group(std::string_view group_id) const {
+  require_usable();
   const auto found = std::lower_bound(groups_.begin(), groups_.end(), group_id,
                                       [](const auto& value, auto id) { return value->id < id; });
   if (found == groups_.end() || (*found)->id != group_id) {
@@ -104,6 +117,11 @@ void managed_session::watch(std::string_view group_id) {
 }
 
 void managed_session::unwatch() {
+  require_usable();
+  disable_all();
+}
+
+void managed_session::disable_all() {
   for (auto& value : groups_) {
     value->disable();
   }
@@ -114,6 +132,7 @@ void managed_session::unwatch(std::string_view group_id) {
 }
 
 ::neko::update_result managed_session::update() {
+  require_usable();
   struct transaction {
     group* target;
     candidate* pending;
@@ -196,8 +215,9 @@ void managed_session::unwatch(std::string_view group_id) {
         next.last_result = next.event.message;
         break;
       case activation_result::rollback_failed:
-        throw std::runtime_error("reload_session: group '" + value.id +
-                                 "' could not restore live entries after a failed write");
+        failed_rollback_.store(&value);
+        disable_all();
+        value.throw_rollback_failure();
       }
     }
     if (next.event.status == update_status::applied) {
@@ -214,6 +234,7 @@ void managed_session::unwatch(std::string_view group_id) {
 }
 
 ::neko::session_snapshot managed_session::snapshot() const {
+  require_usable();
   session_snapshot out;
   out.applied = applied_;
   out.rejected = rejected_;

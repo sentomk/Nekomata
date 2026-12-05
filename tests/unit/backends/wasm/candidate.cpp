@@ -496,7 +496,16 @@ TEST_CASE("a rolled-back redirect leaves the active module and candidate unchang
   CHECK(life.pinned == 0);
   CHECK(pending.status() == candidate_status::ready);
 
+  test_redirector good;
+  candidate baseline(loader, "baseline.so", redirect_contract());
+  loader.finish(std::make_unique<redirect_image>(&good, life));
+  REQUIRE(active.activate(baseline) == activation_result::activated);
+  REQUIRE(active.current() != nullptr);
   failing.outcome = redirect_commit::rollback_failed;
   CHECK(active.activate(pending) == activation_result::rollback_failed);
+  CHECK(life.pinned == 2);
+  CHECK(life.released == 0);
+  CHECK(pending.status() == candidate_status::cancelled);
+  CHECK(active.activate(pending) == activation_result::refused);
   CHECK(active.current() == nullptr);
 }

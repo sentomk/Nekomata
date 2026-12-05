@@ -92,3 +92,10 @@ sed -e "s/^sequence .*/sequence $((last + 1))/" -e 's/^generation_id .*/generati
   > "$build/interpose/offer3"
 sed -e "s/^sequence .*/sequence $((last + 2))/" -e 's/^generation_id .*/generation_id "g-corrupt"/' \
   -e "s/$digest/$(printf '%064d' 0)/" "$build/interpose/offer1" > "$build/interpose/offer4"
+# Retry generation 1 twice against generation 2, first with an injected write
+# failure in the test executable, then without it.
+for offer in 5 6; do
+  sed -e "s/^sequence .*/sequence $((last + offer - 2))/" \
+    -e "s/^generation_id .*/generation_id \"g-retry-$offer\"/" "$build/interpose/offer1" \
+    > "$build/interpose/offer$offer"
+done

@@ -143,7 +143,8 @@ enum class activation_result : std::uint8_t {
 class active_module {
 public:
   // Caller keeps all reloadable code quiescent for this call. Only an
-  // activated result consumes the candidate and replaces the active module.
+  // activated result installs a current module. An incomplete rollback pins the
+  // candidate image but invalidates both the candidate and the current view.
   [[nodiscard]] activation_result activate(candidate& prepared) noexcept;
   [[nodiscard]] std::shared_ptr<const prepared_module> current() const noexcept;
 

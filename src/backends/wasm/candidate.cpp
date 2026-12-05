@@ -194,6 +194,10 @@ activation_result active_module::activate(candidate& prepared) noexcept {
     case redirect_commit::rolled_back:
       return activation_result::rolled_back;
     case redirect_commit::rollback_failed:
+      // A host entry may still point into this image, even after teardown.
+      prepared.state_->prepared->image_->keep_resident();
+      prepared.cancel();
+      current_.reset();
       return activation_result::rollback_failed;
     }
   }
