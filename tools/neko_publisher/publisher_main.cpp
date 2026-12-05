@@ -9,13 +9,16 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "protocol/descriptor_section.hpp"
 #include "protocol/group_descriptor.hpp"
+#include "runtime/interpose_preview.hpp"
 #include "runtime/publisher.hpp"
+#include <base/file.hpp>
 
 #include <fstream>
 
@@ -30,7 +33,8 @@ int usage() {
             << "   or: neko_publisher wasm|android --root DIR --key KEY --group ID --abi ID"
             << " --module FILE --entry NAME...\n"
             << "   or: neko_publisher android-interpose --root DIR --key KEY --group ID"
-            << " --host LIBRARY --module FILE\n";
+            << " --host LIBRARY --module FILE [--expected-redirects FILE]\n"
+            << "   or: neko_publisher android-interpose --preview --host LIBRARY --module FILE\n";
   return 2;
 }
 
@@ -80,6 +84,28 @@ std::vector<std::string> load_request_arguments(const std::filesystem::path& pat
     throw std::runtime_error("cannot read publish request '" + path.string() + "'");
   }
   return arguments;
+}
+
+// An empty file is an explicit assertion that no host name matches.
+std::set<std::string> read_expected_redirects(const std::filesystem::path& path) {
+  std::ifstream input(path, std::ios::binary);
+  if (!input) {
+    throw std::runtime_error("cannot read expected redirects: " + path.string());
+  }
+  std::set<std::string> names;
+  std::string line;
+  while (std::getline(input, line)) {
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
+    }
+    if (line.empty() || !names.insert(line).second) {
+      throw std::runtime_error("empty or duplicate expected redirect: " + line);
+    }
+  }
+  if (!input.eof()) {
+    throw std::runtime_error("cannot read expected redirects: " + path.string());
+  }
+  return names;
 }
 
 // Writes one descriptor TU: the framed `neko-group-v1` payload as a numeric
@@ -225,6 +251,8 @@ int run_module(int argc, char** argv) {
     return usage();
   }
 
+  bool preview = false;
+  std::filesystem::path expected_file;
   neko::detail::module_publish_request request;
   if (std::string_view{argv[1]} == "android") {
     request.platform = neko::detail::module_platform::android;
@@ -275,6 +303,16 @@ int run_module(int argc, char** argv) {
         return usage();
       }
       request.host_library = v;
+    } else if (flag == "--preview" &&
+               request.platform == neko::detail::module_platform::android_interpose) {
+      preview = true;
+    } else if (flag == "--expected-redirects" &&
+               request.platform == neko::detail::module_platform::android_interpose) {
+      const auto v = value();
+      if (v == nullptr || *v == '\0' || !expected_file.empty()) {
+        return usage();
+      }
+      expected_file = v;
     } else if (flag == "--entry") {
       const auto v = value();
       if (v == nullptr) {
@@ -287,6 +325,24 @@ int run_module(int argc, char** argv) {
   }
 
   try {
+    if (!expected_file.empty()) {
+      request.expected_redirects = read_expected_redirects(expected_file);
+    }
+    if (preview) {
+      if (request.host_library.empty() || request.module_file.empty() || !request.entries.empty() ||
+          !request.abi_id.empty() || !request.offer_root.empty() ||
+          !request.publication_key.empty() || !request.group_id.empty()) {
+        return usage();
+      }
+      const auto plan = neko::detail::preview_interpose(
+          neko::detail::read_required_file(request.host_library, "cannot read host: "),
+          neko::detail::read_required_file(request.module_file, "cannot read module: "));
+      std::cout << plan.describe();
+      if (request.expected_redirects) {
+        plan.require_exact(*request.expected_redirects);
+      }
+      return 0;
+    }
     const auto result = neko::detail::publish_module_offer(request);
     std::cout << result.sequence << ' ' << result.generation_id << '\n';
     return 0;

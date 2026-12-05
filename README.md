@@ -133,6 +133,27 @@ redirected at the host's entry, so direct, member and virtual calls from
 unchanged code reach it. Data both define, such as inline singletons, guards
 and vtables, is bound to the host's object.
 
+With the baseline host already built, build `logic_preview` to inspect the
+candidate without loading it, relinking the host, or publishing an offer.
+The report lists matching ELF linkage names, distinct host addresses and
+aliases that share those addresses. A generation-only helper is not a match.
+To reject an unexpected set instead of filtering functions out, opt in when
+declaring the group:
+
+```cmake
+nekomata_add_reload_group(logic SOURCES logic.cpp MODE INTERPOSE HOST_TARGET host
+  EXPECTED_REDIRECTS_FILE "${CMAKE_CURRENT_SOURCE_DIR}/logic.redirects")
+```
+
+Use one exact ELF linkage name per line, not a demangled signature. An empty
+file requires zero matches; omitting the option keeps automatic discovery.
+The check compares matched **names**, not counts: a host-only alias is shown
+in the preview but is not a separate match. `logic_reload` reports missing
+and unexpected names and leaves the previous offer untouched on mismatch.
+This is an offline symbol check for sectioned AArch64 shared libraries, not
+proof of loadability, entry eligibility or ABI compatibility. It does not
+change the manifest or constrain the runtime independently of the publisher.
+
 ```cpp
 neko::reload_session session{neko::android::create_interpose_backend(
     {module_root, "libhost.so", {{"logic", "logic/latest"}}})};

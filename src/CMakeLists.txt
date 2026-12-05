@@ -48,7 +48,7 @@ nekomata_apply_warnings(neko_runtime)
 nekomata_apply_sanitizers(neko_runtime)
 nekomata_apply_clang_tidy(neko_runtime)
 
-add_library(neko_publisher_lib STATIC runtime/publisher.cpp)
+add_library(neko_publisher_lib STATIC runtime/publisher.cpp runtime/interpose_preview.cpp)
 target_link_libraries(neko_publisher_lib PRIVATE neko_protocol neko_base_c)
 nekomata_apply_warnings(neko_publisher_lib)
 nekomata_apply_sanitizers(neko_publisher_lib)

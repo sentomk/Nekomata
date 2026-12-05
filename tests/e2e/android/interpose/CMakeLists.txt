@@ -12,7 +12,7 @@ add_library(interpose_host SHARED core.cpp)
 nekomata_add_reload_unit(hot_code SOURCES hot.cpp)
 target_compile_definitions(hot_code PRIVATE GENERATION=${GENERATION})
 nekomata_add_reload_group(hot UNITS hot_code GROUP_ID hot MODE INTERPOSE
-  HOST_TARGET interpose_host OFFER_ROOT "${OFFER_ROOT}")
+  HOST_TARGET interpose_host OFFER_ROOT "${OFFER_ROOT}" EXPECTED_REDIRECTS_FILE hot.redirects)
 target_link_libraries(interpose_host PRIVATE hot)
 
 add_executable(android_interpose main.cpp)

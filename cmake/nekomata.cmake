@@ -23,7 +23,8 @@
 #                  publishes one complete immutable generation.
 #
 # nekomata_add_reload_group(<name> MODE INTERPOSE HOST_TARGET <library>
-#                           SOURCES <source>... | UNITS <unit>...)
+#                           SOURCES <source>... | UNITS <unit>...
+#                           [EXPECTED_REDIRECTS_FILE <file>])
 #
 #   Android only. Link <name> into <library>; <name>_reload recompiles the
 #   members, links them into a module against the existing <library> file and
@@ -153,16 +154,29 @@ macro(_nekomata_add_interpose_group)
     "-L$<TARGET_LINKER_FILE_DIR:${ARG_HOST_TARGET}>"
     "-l:$<TARGET_LINKER_FILE_NAME:${ARG_HOST_TARGET}>")
 
+  set(expected_request "")
+  set(expected_dep "")
+  if(DEFINED ARG_EXPECTED_REDIRECTS_FILE)
+    cmake_path(ABSOLUTE_PATH ARG_EXPECTED_REDIRECTS_FILE NORMALIZE OUTPUT_VARIABLE expected_dep)
+    set(expected_request "--expected-redirects\n${expected_dep}\n")
+  endif()
+  # A preview reads the already-built baseline; it must not relink the host.
+  add_custom_target(${name}_preview
+    COMMAND ${neko_publisher_executable} android-interpose --preview
+      --host "$<TARGET_FILE_DIR:${ARG_HOST_TARGET}>/$<TARGET_FILE_NAME:${ARG_HOST_TARGET}>"
+      --module "$<TARGET_FILE:${name}_module>"
+    DEPENDS ${neko_publisher_executable} ${name}_module
+    VERBATIM)
   set(module_request "${interpose_dir}/publish_$<CONFIG>.request")
   file(GENERATE OUTPUT "${module_request}" CONTENT
-    "nekomata-publisher-request/1\n--root\n${offer_root}\n--key\n${publication_key}\n--group\n${group_id}\n--host\n$<TARGET_FILE:${ARG_HOST_TARGET}>\n--module\n$<TARGET_FILE:${name}_module>\n")
+    "nekomata-publisher-request/1\n--root\n${offer_root}\n--key\n${publication_key}\n--group\n${group_id}\n--host\n$<TARGET_FILE:${ARG_HOST_TARGET}>\n--module\n$<TARGET_FILE:${name}_module>\n${expected_request}")
   set(module_stamp "${interpose_dir}/$<CONFIG>.reload.stamp")
   add_custom_command(
     OUTPUT "${module_stamp}"
     COMMAND ${neko_publisher_executable} android-interpose --request "${module_request}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${interpose_dir}"
     COMMAND "${CMAKE_COMMAND}" -E touch "${module_stamp}"
-    DEPENDS ${neko_publisher_executable} "${module_request}" "$<TARGET_FILE:${name}_module>"
+    DEPENDS ${neko_publisher_executable} ${expected_dep} "${module_request}" "$<TARGET_FILE:${name}_module>"
     VERBATIM)
   add_custom_target(${name}_reload DEPENDS "${module_stamp}")
   add_dependencies(${name}_reload ${name}_module)
@@ -170,11 +184,15 @@ endmacro()
 
 function(nekomata_add_reload_group name)
   cmake_parse_arguments(ARG ""
-    "GROUP_ID;ABI_ID;OFFER_ROOT;MANIFEST_URL;MANIFEST_PATH;PLT_HEADER;EXPORT_HEADER;EXPORT_NAMESPACE;MODE;HOST_TARGET"
+    "GROUP_ID;ABI_ID;OFFER_ROOT;MANIFEST_URL;MANIFEST_PATH;PLT_HEADER;EXPORT_HEADER;EXPORT_NAMESPACE;MODE;HOST_TARGET;EXPECTED_REDIRECTS_FILE"
     "SOURCES;UNITS;ENTRIES" ${ARGN})
   if(ARG_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR "nekomata_add_reload_group(${name}): unknown arguments "
       "${ARG_UNPARSED_ARGUMENTS}")
+  endif()
+  if("EXPECTED_REDIRECTS_FILE" IN_LIST ARG_KEYWORDS_MISSING_VALUES OR
+      (DEFINED ARG_EXPECTED_REDIRECTS_FILE AND NOT ARG_MODE STREQUAL "INTERPOSE"))
+    message(FATAL_ERROR "EXPECTED_REDIRECTS_FILE requires a file and MODE INTERPOSE")
   endif()
   if(ARG_SOURCES AND ARG_UNITS)
     message(FATAL_ERROR "nekomata_add_reload_group(${name}): SOURCES and UNITS are exclusive")
